@@ -46,7 +46,8 @@ def test_only_build_receives_the_scoped_app_token_and_node_keeps_the_job_token()
         'APP_PRIVATE_KEY_PRESENT': "${{ secrets.app-private-key != '' }}",
     }
     assert mint['id'] == 'app-token'
-    assert mint['uses'] == 'actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510'
+    # Renovate moves the digest; the token step must stay pinned to a full commit SHA
+    assert re.fullmatch(r'actions/create-github-app-token@[0-9a-f]{40}', mint['uses'])
     assert mint['with'] == {
         'client-id': '${{ secrets.app-client-id }}', 'private-key': '${{ secrets.app-private-key }}',
         'owner': '${{ github.repository_owner }}', 'repositories': '${{ inputs.app-repositories }}',
