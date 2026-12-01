@@ -431,6 +431,12 @@
       "platformAutomerge": false
     },
     {
+      "description": "Non-major updates that wait for a person get a pull request slot only after the updates that merge by themselves (owner's decision of 2026-12-01). Renovate sorts a repository's branches by prPriority before anything else and then creates them in that order until prConcurrentLimit, branchConcurrentLimit or an hourly limit stops it (workers/repository/process/sort.ts and write.ts in 44.262.1), so -1 puts these after every update that merges by itself. Without it they sorted with the rest by update type and title, and in mac-dev-playbook on 2026-12-01 four of the five open slots waited for a person while about 26 updates that would have merged by themselves queued behind them. The JSONata reads the automerge value that the rules above left, so every hold in this preset is covered. matchUpdateTypes keeps the rule out of the passes that run before Renovate knows the update type, when automerge still has its default false. A branch takes its first upgrade's prPriority, so a group that mixes both kinds sorts by its first member. Open pull requests keep their slots until merged or closed. A repository whose own rules turn automerge off applies them after this preset, so it repeats this rule as the last of its own packageRules (mac-dev-playbook does). Majors keep their own rule below.",
+      "matchUpdateTypes": ["minor", "patch", "pin", "digest", "pinDigest"],
+      "matchJsonata": ["automerge = false"],
+      "prPriority": -1
+    },
+    {
       "description": "Renovate-classified majors are held drafts, including 0.x updates classified as major. Concurrent limits share the repository backlog count: a held draft opens only when no other Renovate PR is open, and one unattended draft cannot fill all five slots. Closing it declines that version. Keep this rule last so earlier rules cannot re-arm a major.",
       "matchUpdateTypes": ["major"],
       "draftPR": true,
