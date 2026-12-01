@@ -58,6 +58,12 @@ every update it runs the repository's `just generate`, which relocks
 `image/mise.lock` and runs the repository's other generation. See the workflow
 contracts below before adding a reusable caller.
 
+Updates that wait for a person get pull request slots after the updates that merge
+by themselves: the preset gives non-major updates without automerge a `prPriority`
+of -1. A repository's own rules apply after the preset, so if your `renovate.json`
+turns `automerge` off in its `packageRules`, end them with a copy of that rule (the
+second-to-last rule in `default.json`) to sort your holds last too.
+
 The shared preset extends the native Dev Container manager to read
 `.github/.devcontainer/devcontainer.json` as well as its default runtime
 locations. Build-definition feature versions remain managed. Docker-datasource
