@@ -41,6 +41,8 @@ CLAUDE_CODE_DEP = "@anthropic-ai/claude-code"
 # Renovate's default schedule while the temporary daily drain is on (from 2026-11-25)
 DEFAULT_SCHEDULE = ["at any time"]
 UNGROUPED_EXPRESSION = "$not($exists(groupName)) or groupName = null"
+WAITS_FOR_PERSON_EXPRESSION = "automerge = false"
+NON_MAJOR_UPDATES = ["minor", "patch", "pin", "digest", "pinDigest"]
 HELD_POSTURE = {
     "draftPR": True,
     "automerge": False,
@@ -133,6 +135,9 @@ def _rule_matches(
         # so `$exists(groupName) = false` never matched and is unsupported here.
         if expression == UNGROUPED_EXPRESSION:
             matches.append(resolved.get("groupName") is None)
+        elif expression == WAITS_FOR_PERSON_EXPRESSION:
+            # Renovate evaluates matchJsonata against the config the earlier rules left.
+            matches.append(resolved.get("automerge") is False)
         else:
             raise AssertionError(f"unsupported test fixture JSONata: {expression}")
     if expressions and not any(matches):
@@ -156,6 +161,7 @@ def _resolve_dependency(
         "minimumReleaseAgeBehaviour": "timestamp-required",
         "rangeStrategy": CONFIG["rangeStrategy"],
         "schedule": CONFIG.get("schedule", DEFAULT_SCHEDULE),
+        "prPriority": 0,
     }
     if initial is not None:
         resolved.update(initial)
@@ -174,6 +180,7 @@ def _resolve_dependency(
         "allowedVersions",
         "pinDigests",
         "schedule",
+        "prPriority",
     }
     for rule in CONFIG["packageRules"]:
         if _rule_matches(rule, dependency, resolved):
@@ -1924,8 +1931,8 @@ class UndatedRegistryImageTests(unittest.TestCase):
         ]
         self.assertEqual(len(automerge_rules), 2)
         self.assertGreater(index, max(automerge_rules))
-        # Other registries, then the Docker Hub digest pair, then the held rule.
-        self.assertEqual(index, len(rules) - 4)
+        # Other registries, the Docker Hub digest pair, the person-merge priority, the held rule.
+        self.assertEqual(index, len(rules) - 5)
         hub, official = rules[index + 1], rules[index + 2]
         self.assertFalse(hub["automerge"])
         self.assertTrue(official["automerge"])
@@ -1933,6 +1940,123 @@ class UndatedRegistryImageTests(unittest.TestCase):
         self.assertEqual(official["matchUpdateTypes"], ["digest", "pinDigest"])
         self.assertNotIn("groupName", rules[index])
         self.assertNotIn("minimumReleaseAge", rules[index])
+
+
+class PersonMergePriorityTests(unittest.TestCase):
+    """Updates that wait for a person get pull request slots after those that merge by themselves.
+
+    Renovate 44.262.1 sorts a repository's branches by prPriority first and creates them in that
+    order within the concurrency and hourly limits (workers/repository/process/sort.ts).
+    """
+
+    @staticmethod
+    def _rule() -> dict[str, Any]:
+        rules = [rule for rule in CONFIG["packageRules"] if "prPriority" in rule]
+        if len(rules) != 1:
+            raise AssertionError(f"expected one prPriority rule, found {len(rules)}")
+        return rules[0]
+
+    @staticmethod
+    def _docker(name: str, update: str, version: str) -> dict[str, str]:
+        return {
+            "manager": "docker-compose", "datasource": "docker", "depName": name,
+            "packageName": name, "fileName": "compose.yaml", "currentVersion": version,
+            "updateType": update,
+        }
+
+    def test_rule_only_lowers_priority_and_sits_before_the_held_rule(self) -> None:
+        rules = CONFIG["packageRules"]
+        rule = self._rule()
+        self.assertIs(rule, rules[-2])
+        self.assertEqual(
+            {key: value for key, value in rule.items() if key != "description"},
+            {
+                "matchUpdateTypes": NON_MAJOR_UPDATES,
+                "matchJsonata": [WAITS_FOR_PERSON_EXPRESSION],
+                "prPriority": -1,
+            },
+        )
+        # The update types the standing and pre-1.0 automerge rules arm; majors are excluded.
+        standing = next(
+            rule for rule in rules
+            if rule.get("description", "").startswith("Standing automerge")
+        )
+        self.assertEqual(rule["matchUpdateTypes"], standing["matchUpdateTypes"])
+
+    def test_updates_that_wait_for_a_person_sort_last(self) -> None:
+        cases = {
+            "other registry tag": self._docker("ghcr.io/aquasecurity/trivy", "minor", "0.76.2"),
+            "other registry digest": self._docker("lscr.io/linuxserver/grocy", "digest", "4.7.1"),
+            "other registry pin": self._docker(
+                "mcr.microsoft.com/dotnet/sdk", "pinDigest", "10.0"
+            ),
+            "third-party Docker Hub digest": self._docker("ollama/ollama", "digest", "latest"),
+            "Python feature version on Docker Hub": self._docker("python", "minor", "3.14.6"),
+            "Python feature version in mise": {
+                "manager": "mise", "depName": "python", "packageName": "python",
+                "fileName": "image/mise.toml", "currentVersion": "3.14.6", "updateType": "minor",
+            },
+            "Go feature version": {
+                "manager": "gomod", "depName": "go", "packageName": "go", "depType": "golang",
+                "fileName": "go.mod", "datasource": "golang-version",
+                "currentVersion": "1.26.3", "updateType": "minor",
+            },
+        }
+        for name, dependency in cases.items():
+            with self.subTest(name):
+                resolved = _resolve_dependency(dependency)
+                self.assertFalse(resolved["automerge"])
+                self.assertFalse(resolved["draftPR"])
+                self.assertEqual(resolved["prPriority"], -1)
+
+    def test_updates_that_merge_by_themselves_keep_the_default_priority(self) -> None:
+        cases = {
+            "npm patch": {
+                "manager": "npm", "depName": "vite", "packageName": "vite",
+                "fileName": "package.json", "currentVersion": "8.1.0", "updateType": "patch",
+            },
+            "pre-1.0 npm minor": {
+                "manager": "npm", "depName": "tsx", "packageName": "tsx",
+                "fileName": "package.json", "currentVersion": "0.4.1", "updateType": "minor",
+            },
+            "Python patch in mise": {
+                "manager": "mise", "depName": "python", "packageName": "python",
+                "fileName": "image/mise.toml", "currentVersion": "3.15.1", "updateType": "patch",
+            },
+            "Docker Hub tag": self._docker("grafana/grafana", "minor", "12.1.0"),
+            "Docker Official Image digest": self._docker("node", "digest", "24.22.2"),
+            "first-party image": self._docker("ghcr.io/rubio-enterprises/base", "digest", "3.0.0"),
+        }
+        for name, dependency in cases.items():
+            with self.subTest(name):
+                resolved = _resolve_dependency(dependency)
+                self.assertTrue(resolved["automerge"])
+                self.assertEqual(resolved["prPriority"], 0)
+
+    def test_majors_keep_their_held_posture_and_the_default_priority(self) -> None:
+        for dependency in (
+            self._docker("ghcr.io/aquasecurity/trivy", "major", "0.76.2"),
+            self._docker("postgres", "major", "16.15.0"),
+        ):
+            with self.subTest(dependency["depName"]):
+                resolved = _resolve_dependency(dependency)
+                self.assertEqual({key: resolved[key] for key in HELD_POSTURE}, HELD_POSTURE)
+                self.assertEqual(resolved["prPriority"], 0)
+
+    def test_a_repository_hold_needs_its_own_copy_of_the_rule(self) -> None:
+        # A repository's own rules apply after the preset, so this rule saw automerge on.
+        dependency = {
+            "manager": "custom.regex", "datasource": "github-releases",
+            "depName": "moby/buildkit", "packageName": "moby/buildkit",
+            "fileName": "cue/incus/services_build_service.cue",
+            "currentVersion": "0.29.0", "updateType": "minor",
+        }
+        resolved = _resolve_dependency(dependency)
+        self.assertTrue(resolved["automerge"])
+        self.assertEqual(resolved["prPriority"], 0)
+        # The same rule repeated after the repository's hold matches.
+        held = {**resolved, "automerge": False}
+        self.assertTrue(_rule_matches(self._rule(), dependency, held))
 
 
 class MiseOwnedToolTests(unittest.TestCase):

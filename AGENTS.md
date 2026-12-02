@@ -193,6 +193,20 @@ release for this repository. Recover regressions through reviewed reverts.
   last, so grouping and fast lanes cannot re-arm a hold. The Dependency Dashboard shows
   the backlog and does not require approval. Disabled updates are not held PRs.
 
+  **Updates that wait for a person sort last.** The second-to-last rule gives every
+  non-major update whose `automerge` is still off a `prPriority` of -1. Renovate sorts a
+  repository's branches by `prPriority` before update type and title, and creates them in
+  that order until a concurrency or hourly limit stops it, so updates that merge by
+  themselves take free slots first (owner's decision of 2026-12-01; on that day four of the
+  five open slots in mac-dev-playbook waited for a person). Its JSONata reads the value the
+  rules above left, so it covers every hold in the preset; `matchUpdateTypes` keeps it out
+  of the passes that run before the update type is known. A repository whose own
+  `renovate.json` turns `automerge` off must repeat the rule as the last of its own
+  `packageRules`, because those apply after the preset (mac-dev-playbook does). Majors keep
+  priority 0 and their own limit of one: they still open only when no other Renovate PR is
+  open, and in an otherwise empty repository they now sort ahead of the person-merge
+  updates. Open PRs keep their slots until merged or closed.
+
   The first two `customManager`s track the
   `# renovate: … jdx/mise` workflow `MISE_VERSION:` cold fallback and
   `# renovate: … astral-sh/uv` workflow `version:` marker, respectively.
