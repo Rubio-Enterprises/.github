@@ -145,9 +145,8 @@ release for this repository. Recover regressions through reviewed reverts.
 
 - **`default.json`** is the **org-wide shared preset**. Every consumer's `renovate.json` does
   `extends: ["github>Rubio-Enterprises/.github"]`, which resolves to this file — so editing it
-  changes Renovate behavior across onboarded consumers. The shared preset schedules
-  ordinary update branches for weekends in `America/Chicago` (`schedule:weekends`); during the
-  temporary backlog drain below, that preset is removed and branches open at any time.
+  changes Renovate behavior across onboarded consumers. The shared preset sets no schedule, so
+  ordinary update branches open on any Renovate run (see the admission limits below).
   Package-specific rules may have narrower schedules. Security vulnerability alert PRs retain
   Renovate's immediate default. Key rules: the built-in **`mise` manager is on** (runtime pins in a
   repository's `image/mise.toml` are repository-owned; the check-tool pins live in the Standards Package);
@@ -298,16 +297,19 @@ release for this repository. Recover regressions through reviewed reverts.
   effect on their next Renovate run after merge, without a release or
   floating-major tag update.
 
-  **The per-repository admission limits are `commitHourlyLimit: 1`, `prHourlyLimit: 1`,
-  `prConcurrentLimit: 5`, and `branchConcurrentLimit: 5`.** A temporary backlog drain raises
-  both hourly limits to 5 and removes `schedule:weekends` so branches open every day. End it
-  once the Dependency Dashboards' Awaiting Schedule and Rate-Limited entries total below about
-  20, not counting weekly lock file maintenance or the "Create all rate-limited PRs at once"
-  button (owner's decision of 2026-12-02; the mark was about 100 before): revert both hourly
-  limits to 1 and restore `schedule:weekends`, with their tests. The hourly commit limit is the direct
-  consumer-CI guard because it counts both new branch pushes and automatic rebases; the PR limit
-  separately bounds new PR admission. The concurrent limits bound future ordinary branch/PR
-  population but do not close the existing backlog. All four are per repository, not org-wide.
+  **Updates open at any time, with no hourly cap and about ten open at once** (owner's
+  decision of 2026-12-07): the preset has no `schedule:weekends`, sets `commitHourlyLimit`
+  and `prHourlyLimit` to 0 (Renovate's "no limit"), and sets `prConcurrentLimit` and
+  `branchConcurrentLimit` to 10. Weekends only, with one commit and one PR an hour, let a
+  repository open branches on about 8 of the central runner's 28 six-hourly runs a week; on
+  2026-11-21 that left 1,224 pending updates across 89 repositories. A temporary drain (any
+  time, five an hour) cut the Dependency Dashboards' Awaiting Schedule and Rate-Limited
+  entries from 738 on 2026-11-25 to 97 on 2026-12-02. The concurrent limits are now the only
+  bound on Renovate's CI load: a repository holds at most ten Renovate branches, and under
+  `rebaseWhen: "conflicted"` each runs CI when pushed and when a conflict rebases it. Write
+  the zeros, not `:disableRateLimiting`: in Renovate 45.1.0 that preset also sets
+  `prConcurrentLimit: 0`, removing the open limit. All four limits are per repository, not
+  org-wide.
   Explicit force modes and security PRs remain operationally separate, and force is never cleanup.
 
   **The lockFileMaintenance rule carries `minimumReleaseAge: "0 days"` for the same reason —

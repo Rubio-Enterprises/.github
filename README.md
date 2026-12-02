@@ -159,10 +159,10 @@ The project router keeps admitted private CI Image labels and native macOS route
 Non-image Linux project execution requires Docker: generic small/medium self-hosted
 routes use `docker`, while the public `ubuntu-slim` fallback becomes `ubuntu-latest`.
 
-The shared Renovate preset in `default.json` schedules ordinary updates on
-weekends in `America/Chicago`; vulnerability alerts remain immediate. Existing
-package-specific schedules still apply. While a temporary backlog drain is on,
-the weekend schedule is lifted and updates open every day.
+The shared Renovate preset in `default.json` opens ordinary updates at any time,
+with no hourly cap and at most ten Renovate branches and pull requests open per
+repository (owner's decision of 2026-12-07); vulnerability alerts remain
+immediate. Existing package-specific schedules still apply.
 
 ### Workflow delivery
 
@@ -175,9 +175,9 @@ a separate publication request. Recover a regression with a reviewed revert.
 
 Standards content is baked into `ghcr.io/rubio-enterprises/base:main`. Each
 repository's Dockerfile pins the base and runner images by digest
-(`base:main@sha256:…`). In a repository's weekend window (America/Chicago),
-Renovate opens one grouped pull request that moves both pins, and merges it on a
-later run once the Checks pass; a repository can be up to a week behind `:main`.
+(`base:main@sha256:…`). On its next run of a repository, Renovate opens one
+grouped pull request that moves both pins, and merges it on a later run once the
+Checks pass; a repository stays behind `:main` until that pull request merges.
 Publishing a new base does not start repository builds. A new repository starts
 unpinned until its first Renovate pull request. A Release Pin still uses a
 different tag with an issue link. Decision:
