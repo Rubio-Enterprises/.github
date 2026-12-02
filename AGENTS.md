@@ -178,7 +178,9 @@ release for this repository. Recover regressions through reviewed reverts.
   - **Undated third-party images:** non-Docker-Hub registry updates and third-party Docker
     Hub digest and `pinDigest` updates need a person, because the seven-day wait cannot age
     an update without a date. Docker Official Image digests and org-owned GHCR images keep
-    their existing exceptions. An update that does carry a date still waits its seven days.
+    their existing exceptions. An update that does carry a date still waits its seven days,
+    except a Docker Official Image `digest` update: Renovate dates it by its tag's newest
+    push, so a tag rebuilt more often than weekly never aged, and it skips the wait.
 
   Stable and pre-1.0 minor, patch, pin, digest and `pinDigest` updates use Renovate-side
   automerge after the applicable release-age checks and green CI. The seven-day default and

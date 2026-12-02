@@ -1862,15 +1862,33 @@ class UndatedRegistryImageTests(unittest.TestCase):
                     self.assertTrue(resolved["automerge"])
 
     def test_official_image_digests_skip_the_missing_date_and_automerge(self) -> None:
-        for name in self.OFFICIAL:
+        for name in self.OFFICIAL + ("eclipse-temurin",):
             for update in ("digest", "pinDigest"):
                 with self.subTest(image=name, update=update):
                     resolved = self._image(name, update, "16.15-alpine")
                     self.assertEqual(resolved["minimumReleaseAgeBehaviour"], "timestamp-optional")
-                    self.assertEqual(resolved["minimumReleaseAge"], "7 days")
                     self.assertTrue(resolved["automerge"])
                     self.assertFalse(resolved["platformAutomerge"])
                     self.assertFalse(resolved["draftPR"])
+
+    def test_official_image_digests_skip_the_wait_but_pins_and_tags_keep_it(self) -> None:
+        # A tag rebuilt more often than weekly re-dates its digest update before it ages
+        # (mac-dev-playbook#2099); owner's decision of 2026-12-02.
+        for name in self.OFFICIAL + ("eclipse-temurin",):
+            with self.subTest(image=name, update="digest"):
+                self.assertIsNone(self._image(name, "digest", "21-jdk")["minimumReleaseAge"])
+            for update in ("pinDigest", "patch"):
+                with self.subTest(image=name, update=update):
+                    self.assertEqual(self._image(name, update, "21-jdk")["minimumReleaseAge"], "7 days")
+        for name in self.THIRD_PARTY_HUB + self.NON_HUB:
+            with self.subTest(image=name, update="digest"):
+                self.assertEqual(self._image(name, "digest", "latest")["minimumReleaseAge"], "7 days")
+
+    def test_python_image_digest_skips_the_wait_inside_its_group(self) -> None:
+        resolved = self._image("python", "digest", "3.13-slim")
+        self.assertIsNone(resolved["minimumReleaseAge"])
+        self.assertEqual(resolved["groupSlug"], "python-runtime")
+        self.assertTrue(resolved["automerge"])
 
     def test_third_party_hub_digests_skip_the_missing_date_and_need_a_person(self) -> None:
         for name in self.THIRD_PARTY_HUB:
@@ -1931,13 +1949,23 @@ class UndatedRegistryImageTests(unittest.TestCase):
         ]
         self.assertEqual(len(automerge_rules), 2)
         self.assertGreater(index, max(automerge_rules))
-        # Other registries, the Docker Hub digest pair, the person-merge priority, the held rule.
-        self.assertEqual(index, len(rules) - 5)
-        hub, official = rules[index + 1], rules[index + 2]
+        # Other registries, the Docker Hub digest pair, the official digest age exemption,
+        # the person-merge priority, the held rule.
+        self.assertEqual(index, len(rules) - 6)
+        hub, official, no_wait = rules[index + 1], rules[index + 2], rules[index + 3]
         self.assertFalse(hub["automerge"])
         self.assertTrue(official["automerge"])
         self.assertEqual(hub["matchUpdateTypes"], ["digest", "pinDigest"])
         self.assertEqual(official["matchUpdateTypes"], ["digest", "pinDigest"])
+        self.assertEqual(
+            {key: value for key, value in no_wait.items() if key != "description"},
+            {
+                "matchDatasources": ["docker"],
+                "matchUpdateTypes": ["digest"],
+                "matchPackageNames": official["matchPackageNames"],
+                "minimumReleaseAge": None,
+            },
+        )
         self.assertNotIn("groupName", rules[index])
         self.assertNotIn("minimumReleaseAge", rules[index])
 
