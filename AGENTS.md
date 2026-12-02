@@ -292,7 +292,9 @@ release for this repository. Recover regressions through reviewed reverts.
   `prConcurrentLimit: 5`, and `branchConcurrentLimit: 5`.** A temporary backlog drain raises
   both hourly limits to 5 and removes `schedule:weekends` so branches open every day. End it
   once the Dependency Dashboards' Awaiting Schedule and Rate-Limited entries total below about
-  100: revert both hourly limits to 1 and restore `schedule:weekends`, with their tests. The hourly commit limit is the direct
+  20, not counting weekly lock file maintenance or the "Create all rate-limited PRs at once"
+  button (owner's decision of 2026-12-02; the mark was about 100 before): revert both hourly
+  limits to 1 and restore `schedule:weekends`, with their tests. The hourly commit limit is the direct
   consumer-CI guard because it counts both new branch pushes and automatic rebases; the PR limit
   separately bounds new PR admission. The concurrent limits bound future ordinary branch/PR
   population but do not close the existing backlog. All four are per repository, not org-wide.
