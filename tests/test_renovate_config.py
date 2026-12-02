@@ -195,7 +195,7 @@ class RenovateConfigContractTests(unittest.TestCase):
         self.assertTrue(CONFIG["dependencyDashboard"])
         self.assertEqual(CONFIG["timezone"], "America/Chicago")
         # Temporary daily drain from 2026-11-25: restore schedule:weekends once the backlog
-        # is below about 100, together with the hourly limits below.
+        # is below about 20, together with the hourly limits below.
         self.assertNotIn("schedule:weekends", CONFIG["extends"])
         self.assertNotIn("schedule", CONFIG)
         self.assertNotIn(":disableDependencyDashboard", CONFIG["extends"])
