@@ -413,7 +413,7 @@
       "platformAutomerge": false
     },
     {
-      "description": "Docker Hub digest and pinDigest updates arrive without a release date: Renovate's docker datasource dates Docker Hub tags from `tag_last_pushed` but gives a rebuilt digest none, so under timestamp-required they stayed pending on `renovate/stability-days` for ever (mac-dev-playbook's postgres, redis and sockpuppetbrowser digests, 2026-11). timestamp-optional lets an undated digest through and a person merges it, as for other registries (.github-private#722); a dated update still waits its seven days. The next rule re-arms automerge for official images only. Tag updates keep their dates, soak and automerge. The selector is the complement of the rule above: a name whose first segment has no dot or colon, or that starts with a Docker Hub host. Same position constraints as the rule above.",
+      "description": "Docker Hub digest and pinDigest updates are dated only by their tag. Renovate's docker datasource dates Docker Hub tags from `tag_last_pushed` and gives a digest update the date of its tag's newest push (renovatebot/renovate#38659); a tag that is not a version, such as `latest`, matches no release and gets no date, so under timestamp-required such digests stayed pending on `renovate/stability-days` for ever (mac-dev-playbook's postgres, redis and sockpuppetbrowser digests, 2026-11). timestamp-optional lets an undated digest through and a person merges it, as for other registries (.github-private#722); a dated update still waits its seven days. The next rule re-arms automerge for official images only. Tag updates keep their dates, soak and automerge. The selector is the complement of the rule above: a name whose first segment has no dot or colon, or that starts with a Docker Hub host. Same position constraints as the rule above.",
       "matchDatasources": ["docker"],
       "matchUpdateTypes": ["digest", "pinDigest"],
       "matchPackageNames": ["/^(([^/.:]+(/|$))|((docker\\.io|index\\.docker\\.io|registry-1\\.docker\\.io)/))/i"],
@@ -422,13 +422,20 @@
       "platformAutomerge": false
     },
     {
-      "description": "Docker Official Images (`docker.io/library/*`, also written bare, as `library/...` or with another Docker Hub host) automerge their undated digest and pinDigest updates (owner's decision of 2026-11-21). Docker builds them from reviewed changes in the public docker-library repositories, so a bad rebuild needs a compromise of Docker's own pipeline, where a third-party image needs only its publisher's token. Third-party Docker Hub images and other registries still need a person. Keep this rule directly after the Docker Hub digest rule and before the held rule.",
+      "description": "Docker Official Images (`docker.io/library/*`, also written bare, as `library/...` or with another Docker Hub host) automerge their digest and pinDigest updates, dated or not (owner's decision of 2026-11-21). Docker builds them from reviewed changes in the public docker-library repositories, so a bad rebuild needs a compromise of Docker's own pipeline, where a third-party image needs only its publisher's token. Third-party Docker Hub images and other registries still need a person. Keep this rule directly after the Docker Hub digest rule and before the held rule.",
       "matchDatasources": ["docker"],
       "matchUpdateTypes": ["digest", "pinDigest"],
       "matchPackageNames": ["/^((docker\\.io|index\\.docker\\.io|registry-1\\.docker\\.io)/)?(library/)?[^/.:]+$/i"],
       "minimumReleaseAgeBehaviour": "timestamp-optional",
       "automerge": true,
       "platformAutomerge": false
+    },
+    {
+      "description": "Docker Official Image digest updates skip the seven-day wait (owner's decision of 2026-12-02). Renovate dates a Docker Hub digest update with its tag's `tag_last_pushed`, the time of the tag's newest push (renovatebot/renovate#38659). An official image rebuilt more often than weekly, such as `eclipse-temurin:21-jdk`, pushes a new digest before the last one is seven days old, so the update never aged and Renovate skipped its branch as pending (mac-dev-playbook#2099, 2026-12-01). A digest update keeps the tag, and the rule above explains why official rebuilds are trusted. null, not \"0 days\", so Renovate sets no `renovate/stability-days` status. pinDigest updates and tag updates keep their wait. Same selector as the rule above; keep this rule directly after it and before the held rule.",
+      "matchDatasources": ["docker"],
+      "matchUpdateTypes": ["digest"],
+      "matchPackageNames": ["/^((docker\\.io|index\\.docker\\.io|registry-1\\.docker\\.io)/)?(library/)?[^/.:]+$/i"],
+      "minimumReleaseAge": null
     },
     {
       "description": "Non-major updates that wait for a person get a pull request slot only after the updates that merge by themselves (owner's decision of 2026-12-01). Renovate sorts a repository's branches by prPriority before anything else and then creates them in that order until prConcurrentLimit, branchConcurrentLimit or an hourly limit stops it (workers/repository/process/sort.ts and write.ts in 44.262.1), so -1 puts these after every update that merges by itself. Without it they sorted with the rest by update type and title, and in mac-dev-playbook on 2026-12-01 four of the five open slots waited for a person while about 26 updates that would have merged by themselves queued behind them. The JSONata reads the automerge value that the rules above left, so every hold in this preset is covered. matchUpdateTypes keeps the rule out of the passes that run before Renovate knows the update type, when automerge still has its default false. A branch takes its first upgrade's prPriority, so a group that mixes both kinds sorts by its first member. Open pull requests keep their slots until merged or closed. A repository whose own rules turn automerge off applies them after this preset, so it repeats this rule as the last of its own packageRules (mac-dev-playbook does). Majors keep their own rule below.",
