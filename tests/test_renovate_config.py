@@ -42,6 +42,14 @@ CLAUDE_CODE_DEP = "@anthropic-ai/claude-code"
 DEFAULT_SCHEDULE = ["at any time"]
 UNGROUPED_EXPRESSION = "$not($exists(groupName)) or groupName = null"
 WAITS_FOR_PERSON_EXPRESSION = "automerge = false"
+# The marker .github-private's renovate-release-age.py adds to updates it aged
+RELEASE_AGE_MARKER = "<!-- renovate-release-age:"
+RELEASE_AGE_EXPRESSION = f"$count(prBodyNotes[$contains($, '{RELEASE_AGE_MARKER}')]) > 0"
+RELEASE_AGE_NOTE = (
+    "<!-- renovate-release-age: first seen at least 7 days ago -->**Release age:** the central "
+    "Renovate runner first saw this image tag at least 7 days ago, so the update may merge by "
+    "itself once its checks pass."
+)
 NON_MAJOR_UPDATES = ["minor", "patch", "pin", "digest", "pinDigest"]
 HELD_POSTURE = {
     "draftPR": True,
@@ -138,6 +146,10 @@ def _rule_matches(
         elif expression == WAITS_FOR_PERSON_EXPRESSION:
             # Renovate evaluates matchJsonata against the config the earlier rules left.
             matches.append(resolved.get("automerge") is False)
+        elif expression == RELEASE_AGE_EXPRESSION:
+            # The central runner's global rules set prBodyNotes before any preset rule.
+            notes = resolved.get("prBodyNotes") or []
+            matches.append(any(RELEASE_AGE_MARKER in note for note in notes))
         else:
             raise AssertionError(f"unsupported test fixture JSONata: {expression}")
     if expressions and not any(matches):
@@ -1850,6 +1862,74 @@ class UndatedRegistryImageTests(unittest.TestCase):
                        "grafana/grafana", "dgtlmoon/sockpuppetbrowser", "docker.io/ollama/ollama",
                        "library-fork/postgres")
 
+    def test_tags_the_central_runner_aged_merge_by_themselves(self) -> None:
+        aged = {"prBodyNotes": [RELEASE_AGE_NOTE]}
+        for name in self.NON_HUB:
+            for version in ("2.7.5", "0.8.15"):
+                for update in ("minor", "patch"):
+                    with self.subTest(image=name, version=version, update=update):
+                        resolved = _resolve_dependency({
+                            "manager": "docker-compose", "datasource": "docker",
+                            "depName": name, "packageName": name, "fileName": "compose.yaml",
+                            "currentVersion": version, "updateType": update,
+                        }, aged)
+                        self.assertTrue(resolved["automerge"])
+                        self.assertFalse(resolved["platformAutomerge"])
+                        self.assertFalse(resolved["draftPR"])
+                        self.assertEqual(resolved["prPriority"], 0)
+                        self.assertEqual(resolved["minimumReleaseAgeBehaviour"],
+                                         "timestamp-optional")
+
+    def test_the_marker_never_arms_digests_majors_or_other_images(self) -> None:
+        aged = {"prBodyNotes": [RELEASE_AGE_NOTE]}
+        for name in self.NON_HUB:
+            for update in ("digest", "pinDigest"):
+                with self.subTest(image=name, update=update):
+                    resolved = _resolve_dependency({
+                        "manager": "docker-compose", "datasource": "docker", "depName": name,
+                        "packageName": name, "fileName": "compose.yaml",
+                        "currentVersion": "2.7.5", "updateType": update,
+                    }, aged)
+                    self.assertFalse(resolved["automerge"])
+                    self.assertEqual(resolved["prPriority"], -1)
+            with self.subTest(image=name, update="major"):
+                resolved = _resolve_dependency({
+                    "manager": "docker-compose", "datasource": "docker", "depName": name,
+                    "packageName": name, "fileName": "compose.yaml",
+                    "currentVersion": "2.7.5", "updateType": "major",
+                }, aged)
+                self.assertEqual({key: resolved[key] for key in HELD_POSTURE}, HELD_POSTURE)
+        # A marker on a Docker Hub image changes nothing: those keep their own dates
+        python_minor = _resolve_dependency({
+            "manager": "docker-compose", "datasource": "docker", "depName": "python",
+            "packageName": "python", "fileName": "compose.yaml",
+            "currentVersion": "3.14.6", "updateType": "minor",
+        }, aged)
+        self.assertFalse(python_minor["automerge"])
+        # Other notes do not arm it
+        other = _resolve_dependency({
+            "manager": "docker-compose", "datasource": "docker",
+            "depName": "lscr.io/linuxserver/grocy", "packageName": "lscr.io/linuxserver/grocy",
+            "fileName": "compose.yaml", "currentVersion": "4.7.1", "updateType": "patch",
+        }, {"prBodyNotes": ["Release age: written by hand"]})
+        self.assertFalse(other["automerge"])
+
+    def test_rearm_rule_mirrors_the_undated_rule_and_sits_right_after_it(self) -> None:
+        rules = CONFIG["packageRules"]
+        index = next(i for i, rule in enumerate(rules)
+                     if RELEASE_AGE_EXPRESSION in rule.get("matchJsonata", []))
+        undated, rearm = rules[index - 1], rules[index]
+        self.assertEqual(undated.get("minimumReleaseAgeBehaviour"), "timestamp-optional")
+        self.assertEqual(rearm["matchPackageNames"], undated["matchPackageNames"])
+        self.assertEqual({key: value for key, value in rearm.items()
+                          if key not in ("description", "matchPackageNames")}, {
+            "matchDatasources": ["docker"],
+            "matchUpdateTypes": ["minor", "patch"],
+            "matchJsonata": [RELEASE_AGE_EXPRESSION],
+            "automerge": True,
+        })
+        self.assertLess(index, rules.index(next(rule for rule in rules if "prPriority" in rule)))
+
     def test_docker_hub_tag_updates_stay_dated_and_soaked(self) -> None:
         for name in self.OFFICIAL + self.THIRD_PARTY_HUB:
             for update in ("minor", "patch"):
@@ -1949,10 +2029,11 @@ class UndatedRegistryImageTests(unittest.TestCase):
         ]
         self.assertEqual(len(automerge_rules), 2)
         self.assertGreater(index, max(automerge_rules))
-        # Other registries, the Docker Hub digest pair, the official digest age exemption,
-        # the person-merge priority, the held rule.
-        self.assertEqual(index, len(rules) - 6)
-        hub, official, no_wait = rules[index + 1], rules[index + 2], rules[index + 3]
+        # Other registries, the release-age re-arm, the Docker Hub digest pair, the official
+        # digest age exemption, the person-merge priority, the held rule.
+        self.assertEqual(index, len(rules) - 7)
+        self.assertEqual(rules[index + 1]["matchJsonata"], [RELEASE_AGE_EXPRESSION])
+        hub, official, no_wait = rules[index + 2], rules[index + 3], rules[index + 4]
         self.assertFalse(hub["automerge"])
         self.assertTrue(official["automerge"])
         self.assertEqual(hub["matchUpdateTypes"], ["digest", "pinDigest"])

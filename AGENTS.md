@@ -181,6 +181,12 @@ release for this repository. Recover regressions through reviewed reverts.
     their existing exceptions. An update that does carry a date still waits its seven days,
     except a Docker Official Image `digest` update: Renovate dates it by its tag's newest
     push, so a tag rebuilt more often than weekly never aged, and it skips the wait.
+    The central runner ages non-Docker-Hub tags itself: it offers Renovate only tags it
+    first saw at least seven days ago and marks those minor and patch updates with
+    `<!-- renovate-release-age:` in `prBodyNotes`. The rule after the undated rule re-arms
+    automerge only for marked updates, so keep that text equal to
+    `.github-private`'s `.github/scripts/renovate-release-age.py`. Unmarked updates,
+    digests and majors keep the posture above.
 
   Stable and pre-1.0 minor, patch, pin, digest and `pinDigest` updates use Renovate-side
   automerge after the applicable release-age checks and green CI. The seven-day default and
