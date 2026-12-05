@@ -36,6 +36,11 @@
   },
   "packageRules": [
     {
+      "description": "Every update waits the org's seven days unless a later rule here says otherwise. `config:best-practices` extends Renovate's `security:minimumReleaseAgeNpm`, whose package rules set `minimumReleaseAge` to 3 days for the npm datasource and to null for npm `bump`, `lockfileUpdate`, `rollback`, `replacement`, `pin` and `lockFileMaintenance` updates. Package rules beat the top-level setting, so npm updates were offered and merged after 3 days instead of 7, and a `bump` (every caret-range update under rangeStrategy bump) passed `renovate/stability-days` with no age at all. Renovate merges a preset's own rules after the rules of the presets it extends, so this rule overrides every inherited one: keep it first, before the pin, lock file maintenance and first-party rules below, which deliberately shorten the wait. A `bump` or `lockfileUpdate` carries its release timestamp, so it now waits too; an npm `replacement` or `rollback` has none and now waits for a person, as on every other datasource.",
+      "matchPackageNames": ["*"],
+      "minimumReleaseAge": "7 days"
+    },
+    {
       "description": "Renovate does not write mise locks. Its lock update ran the runner's own mise, which disagreed with the repository's base on platforms and graphs, and moving a pin without its lock left the dev image unbuildable (standards#1084). The post-upgrade `just generate` relocks `image/mise.lock` for the fleet's three platforms in the base the repository's Dockerfile names, then runs the repository's other generation (standards#1086, Decisions 5 and 6).",
       "matchManagers": ["mise"],
       "skipArtifactsUpdate": true
