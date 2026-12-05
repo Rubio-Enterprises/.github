@@ -3,6 +3,7 @@
   "extends": [
     "config:best-practices",
     ":semanticCommits",
+    "schedule:weekends",
     "helpers:pinGitHubActionDigests",
     "customManagers:dockerfileVersions"
   ],
@@ -18,8 +19,8 @@
   ],
   "timezone": "America/Chicago",
   "dependencyDashboard": true,
-  "commitHourlyLimit": 5,
-  "prHourlyLimit": 5,
+  "commitHourlyLimit": 1,
+  "prHourlyLimit": 1,
   "prConcurrentLimit": 5,
   "branchConcurrentLimit": 5,
   "rangeStrategy": "bump",
