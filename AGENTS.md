@@ -190,7 +190,10 @@ release for this repository. Recover regressions through reviewed reverts.
 
   Stable and pre-1.0 minor, patch, pin, digest and `pinDigest` updates use Renovate-side
   automerge after the applicable release-age checks and green CI. The seven-day default and
-  existing age exemptions stay in place. Every ordinary `pin` update skips the wait: a pin
+  existing age exemptions stay in place. The first package rule restates the seven days for
+  every package: `config:best-practices` extends Renovate's `security:minimumReleaseAgeNpm`,
+  whose rules (3 days for npm, none for npm `bump` updates) would otherwise beat the
+  top-level setting. Keep it first, so only the exemptions after it shorten the wait. Every ordinary `pin` update skips the wait: a pin
   writes the version the range already allows, usually the one the lock already resolves,
   so it adopts no new release, and Renovate gives it no timestamp
   ([renovatebot/renovate#40288](https://github.com/renovatebot/renovate/issues/40288)), so

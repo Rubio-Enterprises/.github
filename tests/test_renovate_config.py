@@ -79,6 +79,9 @@ def _selector_matches(selectors: list[str], value: str) -> bool:
     negative = [selector[1:] for selector in selectors if selector.startswith("!")]
 
     def matches(selector: str) -> bool:
+        if selector == "*":
+            # Renovate's string matcher treats a bare `*` as every value, slashes included.
+            return True
         regex = re.fullmatch(r"/(.*)/(i?)", selector)
         if regex is not None:
             flags = re.IGNORECASE if regex.group(2) else 0
@@ -109,6 +112,11 @@ def _rule_matches(
         if rule_field not in rule:
             continue
         value = dependency.get(dependency_field)
+        if rule_field == "matchUpdateTypes" and value is not None and dependency.get("isBump"):
+            # Renovate's update-type matcher also offers `bump` for a range bump.
+            if not any(_selector_matches(rule[rule_field], kind) for kind in (value, "bump")):
+                return False
+            continue
         if value is None or not _selector_matches(rule[rule_field], value):
             return False
 
@@ -157,9 +165,27 @@ def _rule_matches(
     return True
 
 
+# The package rules `config:best-practices` brings in through Renovate 45.1.0's
+# `security:minimumReleaseAgeNpm` (lib/config/presets/internal/security.preset.ts).
+# Renovate merges them before this preset's own rules.
+INHERITED_NPM_AGE_RULES: list[dict[str, Any]] = [
+    {"matchDatasources": ["npm"], "minimumReleaseAge": "3 days"},
+    *(
+        {"matchDatasources": ["npm"], "matchUpdateTypes": update_types, "minimumReleaseAge": None}
+        for update_types in (
+            ["lockFileMaintenance"],
+            ["replacement"],
+            ["pin"],
+            ["bump", "lockfileUpdate", "rollback"],
+        )
+    ),
+]
+
+
 def _resolve_dependency(
-    dependency: dict[str, str],
+    dependency: dict[str, Any],
     initial: dict[str, Any] | None = None,
+    inherited: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     resolved: dict[str, Any] = {
         # Renovate's option defaults put groupName: null on every upgrade config.
@@ -194,7 +220,7 @@ def _resolve_dependency(
         "schedule",
         "prPriority",
     }
-    for rule in CONFIG["packageRules"]:
+    for rule in [*(inherited or []), *CONFIG["packageRules"]]:
         if _rule_matches(rule, dependency, resolved):
             resolved.update(
                 {key: value for key, value in rule.items() if key in resolved_fields}
@@ -1740,6 +1766,85 @@ class RenovateConfigContractTests(unittest.TestCase):
         ))
 
 
+class InheritedReleaseAgeTests(unittest.TestCase):
+    """The org's seven days win over the npm age `config:best-practices` brings in."""
+
+    NPM = {
+        "repository": "Rubio-Enterprises/mo",
+        "manager": "npm",
+        "datasource": "npm",
+        "depName": "vite",
+        "packageName": "vite",
+        "fileName": "package.json",
+        "currentVersion": "8.4.0",
+        "updateType": "patch",
+    }
+
+    def _age(self, changes: dict[str, Any], rules: list[dict[str, Any]] | None = None) -> Any:
+        dependency = {**self.NPM, **changes}
+        if rules is None:
+            return _resolve_dependency(dependency, inherited=INHERITED_NPM_AGE_RULES)[
+                "minimumReleaseAge"
+            ]
+        original = CONFIG["packageRules"]
+        CONFIG["packageRules"] = rules
+        try:
+            return _resolve_dependency(dependency, inherited=INHERITED_NPM_AGE_RULES)[
+                "minimumReleaseAge"
+            ]
+        finally:
+            CONFIG["packageRules"] = original
+
+    def test_best_practices_brings_in_the_npm_age_rules(self) -> None:
+        self.assertIn("config:best-practices", CONFIG["extends"])
+        self.assertNotIn("security:minimumReleaseAgeNpm", CONFIG.get("ignorePresets", []))
+
+    def test_npm_version_updates_wait_seven_days(self) -> None:
+        # bookmark-scraper#586, mo#473/#474, riveroaks-scraper#400 and todoist-classify#472
+        # merged npm releases about 3.3 days old under the inherited rules.
+        cases = (
+            {"updateType": "patch"},
+            {"updateType": "minor"},
+            {"updateType": "major"},
+            {"updateType": "minor", "isBump": True},
+            {"updateType": "lockfileUpdate"},
+            {"updateType": "minor", "currentVersion": "0.4.0"},
+            {"manager": "mise", "depName": "npm:pnpm", "packageName": "pnpm",
+             "fileName": "image/mise.toml"},
+            {"depName": "@testing-library/user-event",
+             "packageName": "@testing-library/user-event"},
+        )
+        for changes in cases:
+            with self.subTest(changes=changes):
+                self.assertEqual(self._age(changes), CONFIG["minimumReleaseAge"])
+
+    def test_without_the_first_rule_npm_waits_three_days_or_not_at_all(self) -> None:
+        rest = CONFIG["packageRules"][1:]
+        self.assertEqual(self._age({"updateType": "patch"}, rest), "3 days")
+        self.assertIsNone(self._age({"updateType": "minor", "isBump": True}, rest))
+
+    def test_npm_exemptions_this_preset_chose_still_apply(self) -> None:
+        self.assertIsNone(self._age({"updateType": "pin"}))
+        self.assertEqual(self._age({"updateType": "lockFileMaintenance"}), "0 days")
+
+    def test_the_rule_is_first_and_matches_every_package(self) -> None:
+        first = CONFIG["packageRules"][0]
+        self.assertEqual(set(first) - {"description"}, {"matchPackageNames", "minimumReleaseAge"})
+        self.assertEqual(first["matchPackageNames"], ["*"])
+        self.assertEqual(first["minimumReleaseAge"], CONFIG["minimumReleaseAge"])
+        self.assertIn("security:minimumReleaseAgeNpm", first["description"])
+
+    def test_other_datasources_keep_the_global_age(self) -> None:
+        for changes in (
+            {"manager": "pep621", "datasource": "pypi", "depName": "httpx",
+             "packageName": "httpx", "fileName": "pyproject.toml"},
+            {"manager": "cargo", "datasource": "crate", "depName": "serde",
+             "packageName": "serde", "fileName": "Cargo.toml"},
+        ):
+            with self.subTest(changes=changes):
+                self.assertEqual(self._age(changes), CONFIG["minimumReleaseAge"])
+
+
 class FirstPartyReleaseFastLaneTests(unittest.TestCase):
     """Org-published releases skip the third-party soak; look-alikes do not."""
 
@@ -2269,7 +2374,7 @@ class GenerateAfterUpdateTests(unittest.TestCase):
 
     def test_renovate_writes_no_mise_lock(self) -> None:
         rules = [rule for rule in CONFIG["packageRules"] if "skipArtifactsUpdate" in rule]
-        self.assertEqual(rules, [CONFIG["packageRules"][0]])
+        self.assertEqual(len(rules), 1)
         self.assertEqual(rules[0]["matchManagers"], ["mise"])
         self.assertIs(rules[0]["skipArtifactsUpdate"], True)
         self.assertEqual(set(rules[0]) - {"description"}, {"matchManagers", "skipArtifactsUpdate"})
