@@ -401,7 +401,7 @@
       "platformAutomerge": false
     },
     {
-      "description": "Images on any registry other than Docker Hub arrive without the seven-day age, and a person merges them (owner's decision of 2026-11-20 on .github-private#722). Renovate's docker datasource dates a tag only on Docker Hub, from the `tag_last_pushed` field of the Docker Hub API. ghcr.io, lscr.io, quay.io, mcr.microsoft.com and every other registry give no release date, so under the default timestamp-required every tag, digest and pinDigest update of such an image was held for ever, with no pull request and no signal. timestamp-optional lets an undated update through; an update that does carry a date still waits its seven days. automerge is off because nothing has aged these updates. The selector follows Renovate's own registry detection (a first path segment that contains a dot or a colon names a registry), so a new registry needs no edit here. Docker Hub names, bare or spelled docker.io, index.docker.io or registry-1.docker.io, do not match and keep their dates, soak and automerge. The first-party ghcr.io/rubio-enterprises images do not match and keep their fast lane and automerge. Keep this rule after the standing and pre-1.0 automerge rules, which it disarms, and before the held rule, which still makes majors held drafts.",
+      "description": "Images on any registry other than Docker Hub arrive without the seven-day age, and a person merges them (owner's decision of 2026-11-20 on .github-private#722). Renovate's docker datasource dates a tag only on Docker Hub, from the `tag_last_pushed` field of the Docker Hub API. ghcr.io, lscr.io, quay.io, mcr.microsoft.com and every other registry give no release date, so under the default timestamp-required every tag, digest and pinDigest update of such an image was held for ever, with no pull request and no signal. timestamp-optional lets an undated update through; an update that does carry a date still waits its seven days. automerge is off because Renovate has not aged these updates; the next rule turns it back on for minor and patch updates the central runner aged. The selector follows Renovate's own registry detection (a first path segment that contains a dot or a colon names a registry), so a new registry needs no edit here. Docker Hub names, bare or spelled docker.io, index.docker.io or registry-1.docker.io, do not match and keep their dates, soak and automerge. The first-party ghcr.io/rubio-enterprises images do not match and keep their fast lane and automerge. Keep this rule after the standing and pre-1.0 automerge rules, which it disarms, and before the held rule, which still makes majors held drafts.",
       "matchDatasources": ["docker"],
       "matchPackageNames": [
         "/^[^/]*[.:][^/]*\\//",
@@ -411,6 +411,18 @@
       "minimumReleaseAgeBehaviour": "timestamp-optional",
       "automerge": false,
       "platformAutomerge": false
+    },
+    {
+      "description": "A minor or patch update of such an image merges by itself when the central Renovate runner has aged it (owner's decision of 2026-12-04 on .github-private#722). The runner records when it first sees each tag of these images and offers Renovate only tags first seen at least seven days ago; it adds the `<!-- renovate-release-age:` marker to the pull request body notes of an update to one of them (.github-private `.github/scripts/renovate-release-age.py`). First sight is never before the real push, so the wait is never shorter than seven days. Without the marker, as for a tag a repository's own allowedVersions lets through, an image the runner has watched for under seven days, a digest update, or any run outside the central runner, the rule above still leaves the update to a person. Same selector as the rule above; keep this rule directly after it and before the prPriority and held rules, so majors stay held drafts.",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": [
+        "/^[^/]*[.:][^/]*\\//",
+        "!/^(docker\\.io|index\\.docker\\.io|registry-1\\.docker\\.io)\\//i",
+        "!/^ghcr\\.io\\/rubio-enterprises\\//i"
+      ],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchJsonata": ["$count(prBodyNotes[$contains($, '<!-- renovate-release-age:')]) > 0"],
+      "automerge": true
     },
     {
       "description": "Docker Hub digest and pinDigest updates are dated only by their tag. Renovate's docker datasource dates Docker Hub tags from `tag_last_pushed` and gives a digest update the date of its tag's newest push (renovatebot/renovate#38659); a tag that is not a version, such as `latest`, matches no release and gets no date, so under timestamp-required such digests stayed pending on `renovate/stability-days` for ever (mac-dev-playbook's postgres, redis and sockpuppetbrowser digests, 2026-11). timestamp-optional lets an undated digest through and a person merges it, as for other registries (.github-private#722); a dated update still waits its seven days. The next rule re-arms automerge for official images only. Tag updates keep their dates, soak and automerge. The selector is the complement of the rule above: a name whose first segment has no dot or colon, or that starts with a Docker Hub host. Same position constraints as the rule above.",
