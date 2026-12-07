@@ -15,6 +15,11 @@ The build job runs on the image Scale Set (`RUNNERS.image`, falling back to `lin
 hosted fallback) with no Docker daemon and no root. It builds **linux/amd64 only**: the builder is native
 amd64 and has no emulation, and an arm64 App Image builds natively on the arm pool in the pipeline instead.
 
+With `heavy-build: true` the build job runs on the heavy image Scale Set instead (`RUNNERS.imagexl`, falling
+back to `linux-x64-imagexl`, again with no hosted fallback). That Scale Set runs at most two builds at a time,
+for builds whose steps hold more than about 1.5 GiB in BuildKit; the pipeline page says
+[when to set it](app-image-pipeline.md#heavy-builds). Without the input the route is unchanged.
+
 ## Inputs
 
 **Grant `contents: read`, `packages: write` and `id-token: write` on every calling job, pull requests
@@ -37,6 +42,7 @@ attestations come from BuildKit instead.
 | `server`, `block-vulnerabilities` | Tier 1: a server's configuration must declare a `HEALTHCHECK`; a fixable CRITICAL vulnerability fails the build (default: report only) |
 | `ref`, `submodules` | Passed to `actions/checkout`. A `ref` other than the event's also switches `docker/metadata-action` to `context: git`, so tags and labels describe what was built |
 | `timeout-minutes` | Build job timeout (default 45) |
+| `heavy-build` | Run the build job on the heavy image Scale Set, which runs at most two builds at a time (default false). The pipeline passes its own `heavy-build`; `promote` ignores it |
 
 Outputs are `digest`, `image` (`image@digest`), `version` and `tags` (promote only).
 
@@ -100,7 +106,7 @@ its own entry there.
 
 Repository files are data to the job that holds the credentials, never code.
 
-- **`build` job** (image Scale Set; OIDC token, client certificate, staging password, GHCR token):
+- **`build` job** (image Scale Set, or the heavy one with `heavy-build`; OIDC token, client certificate, staging password, GHCR token):
   runs only this repository's central actions and pinned third-party actions. It checks the
   caller out and sends it to the builder as a build context; `docker buildx build` and
   `docker/metadata-action` read files from it but execute none. No step runs `mise`, `npm`, a

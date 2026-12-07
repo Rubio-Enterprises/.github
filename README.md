@@ -151,6 +151,7 @@ route has its own hosted fallback for public callers:
 | `medium` | `linux-x64-medium` | `ubuntu-latest` |
 | `docker`, `kvm` | `linux-x64-large` | `ubuntu-latest` |
 | `image` | `linux-x64-image` | self-only `linux-x64-image` |
+| `imagexl` | `linux-x64-imagexl` | self-only `linux-x64-imagexl` |
 | `arm` | `linux-arm64` | `ubuntu-24.04-arm` |
 | `macos` | `macos-arm64` | `macos-26` |
 
