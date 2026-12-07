@@ -455,6 +455,24 @@
       "minimumReleaseAge": null
     },
     {
+      "description": "Ungrouped stable docker image minor, patch and digest updates share one rolling PR per repository, as stable npm and Cargo updates do. Renovate merges at most two branches per repository in a run, and runs every six hours, so in mac-dev-playbook 19 routine image updates each waited 5 to 11 hours after their checks passed. Only updates that merge by themselves join: Renovate automerges a branch only when every upgrade in it has automerge on, so one held image would hold every other one. The JSONata reads the automerge value the rules above left, so keep this rule and the next after every rule that turns image automerge off or back on (other registries, the release-age re-arm, Docker Hub digests, Python minors) and before the prPriority and held rules; majors never match. A repository's own rules apply after this preset, so a repository that turns automerge off for an image also clears this group, as the last of its own packageRules (mac-dev-playbook does). pinDigest updates are left out because they never arrive: Renovate merges its own `pinDigest` defaults, which name the Pin Dependencies group, between two passes of these rules. The current-version guard keeps pre-1.0 images out, and the group guard keeps earlier narrower groups (python runtime, standards base and runner images).",
+      "matchDatasources": ["docker"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "matchCurrentVersion": "!/^v?0/",
+      "matchJsonata": ["($not($exists(groupName)) or groupName = null) and automerge = true"],
+      "groupName": "stable non-major docker images",
+      "groupSlug": "docker-stable-non-major"
+    },
+    {
+      "description": "Ungrouped pre-1.0 docker image minor, patch and digest updates share one rolling PR in a branch distinct from stable images, so a pre-1.0 image that fails its checks cannot stall the stable branch. They inherit the pre-1.0 automerge rule above. Same guards and position as the rule above.",
+      "matchDatasources": ["docker"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "matchCurrentVersion": "/^v?0/",
+      "matchJsonata": ["($not($exists(groupName)) or groupName = null) and automerge = true"],
+      "groupName": "pre-1.0 docker images",
+      "groupSlug": "docker-pre-1-0"
+    },
+    {
       "description": "Non-major updates that wait for a person get a pull request slot only after the updates that merge by themselves (owner's decision of 2026-12-01). Renovate sorts a repository's branches by prPriority before anything else and then creates them in that order until prConcurrentLimit, branchConcurrentLimit or an hourly limit stops it (workers/repository/process/sort.ts and write.ts in 44.262.1), so -1 puts these after every update that merges by itself. Without it they sorted with the rest by update type and title, and in mac-dev-playbook on 2026-12-01 four of the five open slots waited for a person while about 26 updates that would have merged by themselves queued behind them. The JSONata reads the automerge value that the rules above left, so every hold in this preset is covered. matchUpdateTypes keeps the rule out of the passes that run before Renovate knows the update type, when automerge still has its default false. A branch takes its first upgrade's prPriority, so a group that mixes both kinds sorts by its first member. Open pull requests keep their slots until merged or closed. A repository whose own rules turn automerge off applies them after this preset, so it repeats this rule as the last of its own packageRules (mac-dev-playbook does). Majors keep their own rule below.",
       "matchUpdateTypes": ["minor", "patch", "pin", "digest", "pinDigest"],
       "matchJsonata": ["automerge = false"],
