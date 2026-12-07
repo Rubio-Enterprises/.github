@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
-FROM ghcr.io/rubio-enterprises/base:main@sha256:153321fa824ae714b7ed81d8c73e2735d151826c48e93a252e11195e41691871 AS dev
+FROM ghcr.io/rubio-enterprises/base:main@sha256:26f61a6f8a14a76f52c569ad246d8cd893f522f81920692ece83111cb376c397 AS dev
 # mise 2026.11.1 reads mise.lock beside a custom config filename
 COPY --chmod=0644 image/mise.toml /etc/mise/config.toml
 COPY --chmod=0644 image/mise.lock /etc/mise/mise.lock
