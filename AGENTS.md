@@ -80,7 +80,10 @@ preset are retired (standards v2 flag day, 2026-10-31).
 | `bump-brew.yml` | Bumps a `:git`-strategy Homebrew formula in `homebrew-tap` to the **release tag that triggered the caller** — rewrites the top-level source `tag:` + `revision:` and inserts/updates `version` (no tarball/sha256, since `:git` formulae build from source) |
 
 `bootstrap-test-gate.yml`, `copilot-setup-steps.yml` and `workflow-validation.yml` are this repo's own
-ops, not reusables: the bootstrap gate runs `tests/` and reports the `test-gate` context;
+ops, not reusables: the bootstrap gate runs `tests/` and the dependency review and reports
+`bootstrap-test-gate`, which `.github-private` requires with `validate` (`just check`). Keep
+both names unique among this repository's pull-request checks: its own skipped runs of the
+injected workflows report `test-gate`, `dependency-review` and their other job names;
 `copilot-setup-steps` pins Copilot to a hosted runner because this repo is public.
 
 `bump-brew.yml` is invoked from a consumer's **release/tag workflow**, not from `standards.yml` (the Go/Swift CLIs that ship a `:git` formula in the tap call it on release). Push auth: preferred is the **rubio-tap-push App** — callers use `secrets: inherit` and the reusable mints a per-run token (contents:write, scoped to the tap repo) from the `TAP_PUSH_APP_ID`/`TAP_PUSH_APP_PRIVATE_KEY` org secrets. A caller that does not pass them fails fast with an explicit error. **Filename ≠ display name** — the file is `bump-brew.yml` (renamed from `bump-homebrew-git`) but its internal `name:` still reads `bump-homebrew-git (reusable)`; `uses:` the *path* `…/bump-brew.yml@main`.
