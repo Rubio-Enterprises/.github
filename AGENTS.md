@@ -51,7 +51,9 @@ Each execution leg keeps `reports/` and attempted `package` output from `dist/` 
 seven days, including failures and default-branch runs. Read the artifact naming
 and file-boundary contract before changing output paths or adding a consumer. The org ruleset
 requires the workflow identity; the required result stays `test-gate`, aggregating
-`test-gate-linux` and `test-gate-macos`. The macOS job preserves shape-mode coverage
+`test-gate-linux` and `test-gate-macos`, plus the pull-request `image` job, which waits for the
+repository's own image.yml run (`scripts/test-gate-image.py`): a ruleset workflow cannot call that file.
+Every workflow_call caller grants `actions: read` for it. The macOS job preserves shape-mode coverage
 or runs declared `ci-test-macos` concerns directly. Repositories keep only exception
 reasons in `.github/standards.toml`. `bootstrap-test-gate.yml` independently tests this source repo.
 

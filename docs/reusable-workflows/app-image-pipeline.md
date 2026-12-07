@@ -30,18 +30,21 @@ exists. A secret finding always fails: only the rule, file and lines are logged,
 
 ## Calling it
 
-Copy the starter `image.yml` (standards `starter/image/`). The Test Gate calls it on pull requests, so its
-jobs appear on the pull request and `test-gate` waits for them (standards ADR 0044); tags and releases call
-it on their own.
+Write `.github/workflows/image.yml` like the example below. It runs on pull requests itself, so its jobs
+appear on the pull request, and the Test Gate's `image` job waits for that run: a failed pipeline fails the
+required `test-gate` ([Test Gate](../test-gate.md#app-image-pipeline), standards ADR 0044). The Test Gate
+cannot call the file, because a ruleset workflow's `uses:` resolves only in this repository. Tags and releases
+run it on their own. A pull request trigger with `paths` or other filters is allowed: when it selects no run,
+the Test Gate has nothing to wait for.
 
 ```yaml
 # .github/workflows/image.yml
 name: image
 "on":
+  pull_request:
   push:
     tags: ["v*"]
   workflow_dispatch:
-  workflow_call:
 permissions: {}
 jobs:
   image:
