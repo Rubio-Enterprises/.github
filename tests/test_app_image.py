@@ -36,6 +36,9 @@ def steps(name: str) -> str:
 
 BUILD = TEXT.split("\n  build:\n", 1)[1].split("\n\n  # Gives a tested candidate", 1)[0]
 PROMOTE = TEXT.split("\n  promote:\n", 1)[1]
+# The build job's route before heavy-build existed, and the one the input selects
+IMAGE_ROUTE = "fromJSON(vars.RUNNERS || '{}').image || fromJSON('[\"linux-x64-image\"]')"
+HEAVY_ROUTE = "fromJSON(vars.RUNNERS || '{}').imagexl || fromJSON('[\"linux-x64-imagexl\"]')"
 
 
 class WorkflowShape(unittest.TestCase):
@@ -44,7 +47,7 @@ class WorkflowShape(unittest.TestCase):
         self.assertIn("permissions:\n      contents: read\n      packages: write\n      id-token: write\n", TEXT)
         self.assertEqual(TEXT.count("id-token: write"), 1)
         self.assertNotIn("attestations: write", TEXT)
-        self.assertIn("runs-on: ${{ fromJSON(vars.RUNNERS || '{}').image || fromJSON('[\"linux-x64-image\"]') }}", TEXT)
+        self.assertIn(f"    runs-on: ${{{{ inputs.heavy-build && ({HEAVY_ROUTE}) || ({IMAGE_ROUTE}) }}}}\n", BUILD)
         self.assertNotIn("ubuntu", BUILD)  # the build has no hosted fallback; only the prepare job's small route has one
         self.assertIn("timeout-minutes: ${{ inputs.timeout-minutes }}", TEXT)
         self.assertIn('BUILDX_NO_DEFAULT_ATTESTATIONS: "1"', TEXT)
@@ -145,6 +148,52 @@ class WorkflowShape(unittest.TestCase):
         for gone in ("publish:", "verified-image:", "pipeline:", "inputs.publish", "inputs.verified-image", "inputs.pipeline"):
             self.assertNotIn(gone, TEXT)
         self.assertNotIn("tags:", BUILD.split("outputs:", 1)[1].split("steps:", 1)[0])
+
+
+class Route(unittest.TestCase):
+    """Where the build job runs: its runs-on expression, evaluated for each heavy-build value and RUNNERS map."""
+
+    MAPS = {
+        "unset": "",
+        "other routes only": '{"small":["linux-x64-small"]}',
+        "image": '{"image":["routed-image"]}',
+        "imagexl": '{"imagexl":["routed-imagexl"]}',
+        "both": '{"image":["routed-image"],"imagexl":["routed-imagexl"]}',
+    }
+
+    def evaluate(self, expression: str, heavy: bool, runners: str) -> list[str]:
+        # &&, || and property access behave in JavaScript as they do in a GitHub expression for these values
+        code = ("const {inputs, vars} = JSON.parse(process.argv[1]); const fromJSON = JSON.parse;\n"
+                "process.stdout.write(JSON.stringify(" + expression.replace("inputs.heavy-build", "inputs['heavy-build']") + "));")
+        data = {"inputs": {"heavy-build": heavy}, "vars": {"RUNNERS": runners}}
+        return json.loads(subprocess.run(["node", "-e", code, json.dumps(data)], capture_output=True, text=True, check=True).stdout)
+
+    def runner(self, heavy: bool, runners: str) -> list[str]:
+        return self.evaluate(re.search(r"^    runs-on: \$\{\{ (.*) \}\}$", BUILD, re.M)[1], heavy, runners)
+
+    def test_heavy_build_is_a_boolean_input_that_is_off_by_default(self):
+        declared = json.loads(subprocess.check_output(["yq", "-o=json", str(WORKFLOW)]))["on"]["workflow_call"]["inputs"]["heavy-build"]
+        self.assertEqual({key: declared[key] for key in ("type", "default")}, {"type": "boolean", "default": False})
+
+    def test_without_heavy_build_the_job_runs_where_it_did_before_the_input_existed(self):
+        expected = {"unset": ["linux-x64-image"], "other routes only": ["linux-x64-image"], "image": ["routed-image"],
+                    "imagexl": ["linux-x64-image"], "both": ["routed-image"]}
+        for name, runners in self.MAPS.items():
+            with self.subTest(runners=name):
+                self.assertEqual(self.runner(False, runners), expected[name])
+                self.assertEqual(self.runner(False, runners), self.evaluate(IMAGE_ROUTE, False, runners))
+
+    def test_heavy_build_selects_the_heavy_scale_set_and_never_the_image_one(self):
+        expected = {"unset": ["linux-x64-imagexl"], "other routes only": ["linux-x64-imagexl"], "image": ["linux-x64-imagexl"],
+                    "imagexl": ["routed-imagexl"], "both": ["routed-imagexl"]}
+        for name, runners in self.MAPS.items():
+            with self.subTest(runners=name):
+                self.assertEqual(self.runner(True, runners), expected[name])
+
+    def test_the_promote_job_keeps_the_small_route(self):
+        self.assertEqual(TEXT.count("runs-on:"), 2)
+        self.assertIn("    runs-on: ${{ fromJSON(vars.RUNNERS || '{}').small || fromJSON('[\"ubuntu-slim\"]') }}\n", PROMOTE)
+        self.assertNotIn("heavy-build", PROMOTE)
 
 
 def run_block(step_name: str) -> str:

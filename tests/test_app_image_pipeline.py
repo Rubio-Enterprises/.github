@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import re
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -102,6 +104,17 @@ class Shape(unittest.TestCase):
             self.assertIn("fromJSON(vars.RUNNERS || '{}').small || fromJSON('[\"ubuntu-slim\"]')", job(name))
         self.assertNotIn("QEMU", PIPELINE.upper().replace("NO EMULATION", ""))
         self.assertNotIn("setup-qemu", PIPELINE)
+
+    def test_heavy_build_is_off_by_default_and_reaches_only_the_amd64_build(self):
+        workflow = ROOT / ".github/workflows/app-image-pipeline.yml"
+        declared = json.loads(subprocess.check_output(["yq", "-o=json", str(workflow)]))["on"]["workflow_call"]["inputs"]["heavy-build"]
+        self.assertEqual({key: declared[key] for key in ("type", "default")}, {"type": "boolean", "default": False})
+        self.assertIn("      heavy-build: ${{ inputs.heavy-build }}\n", job("build") + "\n")
+        for name in JOBS:
+            if name != "build":
+                self.assertNotIn("heavy-build", job(name), name)
+        # The pipeline names no heavy runner itself: the builder owns that route
+        self.assertNotIn("imagexl", PIPELINE.split("\njobs:\n", 1)[1])
 
     def test_the_arm64_structure_checks_read_the_candidate_for_its_platform(self):
         structure = job("structure-arm64")
