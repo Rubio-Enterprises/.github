@@ -51,6 +51,9 @@ RELEASE_AGE_NOTE = (
     "itself once its checks pass."
 )
 NON_MAJOR_UPDATES = ["minor", "patch", "pin", "digest", "pinDigest"]
+# Repositories whose automerged updates also arm GitHub-native auto-merge; each needs every
+# pull request check required and an entry in .github-private's renovate-approval-policy.json.
+NATIVE_AUTOMERGE_CANARIES = ["Rubio-Enterprises/riveroaks-scraper"]
 HELD_POSTURE = {
     "draftPR": True,
     "automerge": False,
@@ -253,7 +256,7 @@ class RenovateConfigContractTests(unittest.TestCase):
             with self.subTest(rule=rule.get("description", rule.get("groupName"))):
                 self.assertNotIn("copier", json.dumps(rule.get("matchManagers", [])))
 
-    def test_no_rule_arms_github_native_automerge(self) -> None:
+    def test_only_the_canary_rule_arms_github_native_automerge(self) -> None:
         side_merge_rules = [
             rule
             for rule in CONFIG["packageRules"]
@@ -261,9 +264,65 @@ class RenovateConfigContractTests(unittest.TestCase):
             and rule.get("platformAutomerge") is False
         ]
         self.assertEqual(len(side_merge_rules), 7)
-        for rule in CONFIG["packageRules"]:
-            with self.subTest(rule=rule.get("description", rule.get("groupName"))):
-                self.assertIsNot(rule.get("platformAutomerge"), True)
+        armed = [
+            rule for rule in CONFIG["packageRules"] if rule.get("platformAutomerge") is True
+        ]
+        self.assertEqual(len(armed), 1)
+        self.assertEqual(
+            {key: value for key, value in armed[0].items() if key != "description"},
+            {
+                "matchRepositories": NATIVE_AUTOMERGE_CANARIES,
+                "platformAutomerge": True,
+            },
+        )
+        rules = CONFIG["packageRules"]
+        # After every rule that turns native auto-merge off, before the held majors rule.
+        canary = rules.index(armed[0])
+        self.assertEqual(canary, len(rules) - 3)
+        for rule in rules[canary + 1 :]:
+            self.assertIsNot(rule.get("automerge"), True)
+
+    def test_canary_repositories_arm_native_automerge_only_where_renovate_merges(self) -> None:
+        patch = {
+            "manager": "npm",
+            "datasource": "npm",
+            "depName": "vite",
+            "packageName": "vite",
+            "fileName": "package.json",
+            "currentVersion": "8.1.0",
+            "updateType": "patch",
+        }
+        for repository in NATIVE_AUTOMERGE_CANARIES:
+            with self.subTest(repository=repository):
+                armed = _resolve_dependency({**patch, "repository": repository})
+                self.assertTrue(armed["automerge"])
+                self.assertTrue(armed["platformAutomerge"])
+                major = _resolve_dependency(
+                    {**patch, "repository": repository, "updateType": "major"}
+                )
+                self.assertFalse(major["automerge"])
+                self.assertFalse(major["platformAutomerge"])
+        other = _resolve_dependency({**patch, "repository": "Rubio-Enterprises/org-ops"})
+        self.assertTrue(other["automerge"])
+        self.assertFalse(other["platformAutomerge"])
+
+    def test_merge_confidence_tables_keep_the_update_column(self) -> None:
+        rules = [rule for rule in CONFIG["packageRules"] if "prBodyColumns" in rule]
+        self.assertEqual(len(rules), 1)
+        rule = rules[0]
+        # mergeConfidence:age-confidence-badges in Renovate 45.1.0 matches these exactly.
+        self.assertEqual(
+            rule["matchDatasources"],
+            ["go", "maven", "npm", "nuget", "packagist", "pypi", "rubygems"],
+        )
+        self.assertEqual(rule["matchUpdateTypes"], ["patch", "minor", "major"])
+        self.assertEqual(
+            rule["prBodyColumns"], ["Package", "Update", "Change", "Age", "Confidence"]
+        )
+        self.assertEqual(
+            set(rule) - {"description"},
+            {"matchDatasources", "matchUpdateTypes", "prBodyColumns"},
+        )
 
     def test_other_safe_class_updates_keep_renovate_side_merge(self) -> None:
         resolved = _resolve_dependency({
@@ -2135,8 +2194,9 @@ class UndatedRegistryImageTests(unittest.TestCase):
         self.assertEqual(len(automerge_rules), 2)
         self.assertGreater(index, max(automerge_rules))
         # Other registries, the release-age re-arm, the Docker Hub digest pair, the official
-        # digest age exemption, the person-merge priority, the held rule.
-        self.assertEqual(index, len(rules) - 7)
+        # digest age exemption, the Update column, the native auto-merge canary, the
+        # person-merge priority, the held rule.
+        self.assertEqual(index, len(rules) - 9)
         self.assertEqual(rules[index + 1]["matchJsonata"], [RELEASE_AGE_EXPRESSION])
         hub, official, no_wait = rules[index + 2], rules[index + 3], rules[index + 4]
         self.assertFalse(hub["automerge"])

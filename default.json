@@ -455,6 +455,17 @@
       "minimumReleaseAge": null
     },
     {
+      "description": "Pull request bodies keep the Update column for the Merge Confidence datasources. `config:best-practices` extends `mergeConfidence:age-confidence-badges`, which sets `prBodyColumns` to Package, Change, Age and Confidence for these datasources' patch, minor and major updates (lib/config/presets/internal/merge-confidence.preset.ts in 45.1.0), so their tables lost Renovate's default Update column. `.github-private`'s Renovate approver reads that column to confirm that every update on the branch is one this preset lets merge by itself, and refuses a table without it: 26 of 71 open Renovate pull requests on 2026-12-08 had none. Type and Pending stay off to keep the badge layout.",
+      "matchDatasources": ["go", "maven", "npm", "nuget", "packagist", "pypi", "rubygems"],
+      "matchUpdateTypes": ["patch", "minor", "major"],
+      "prBodyColumns": ["Package", "Update", "Change", "Age", "Confidence"]
+    },
+    {
+      "description": "Native auto-merge canary (owner's decision of 2026-12-07). In the listed repositories, every update the rules above let merge by itself also arms GitHub-native auto-merge, so GitHub merges it minutes after its required checks pass once `.github-private`'s Renovate approver has approved it, instead of waiting for Renovate's next run. Native auto-merge waits only for required checks, so list a repository only when every check on its pull requests is required, and only together with its entry in `.github-private`'s `.github/renovate-approval-policy.json`. Renovate's own merge still runs as before. It sets only platformAutomerge, which does nothing where automerge is false, and the held rule below still disarms majors.",
+      "matchRepositories": ["Rubio-Enterprises/riveroaks-scraper"],
+      "platformAutomerge": true
+    },
+    {
       "description": "Non-major updates that wait for a person get a pull request slot only after the updates that merge by themselves (owner's decision of 2026-12-01). Renovate sorts a repository's branches by prPriority before anything else and then creates them in that order until prConcurrentLimit, branchConcurrentLimit or an hourly limit stops it (workers/repository/process/sort.ts and write.ts in 44.262.1), so -1 puts these after every update that merges by itself. Without it they sorted with the rest by update type and title, and in mac-dev-playbook on 2026-12-01 four of the five open slots waited for a person while about 26 updates that would have merged by themselves queued behind them. The JSONata reads the automerge value that the rules above left, so every hold in this preset is covered. matchUpdateTypes keeps the rule out of the passes that run before Renovate knows the update type, when automerge still has its default false. A branch takes its first upgrade's prPriority, so a group that mixes both kinds sorts by its first member. Open pull requests keep their slots until merged or closed. A repository whose own rules turn automerge off applies them after this preset, so it repeats this rule as the last of its own packageRules (mac-dev-playbook does). Majors keep their own rule below.",
       "matchUpdateTypes": ["minor", "patch", "pin", "digest", "pinDigest"],
       "matchJsonata": ["automerge = false"],
