@@ -238,7 +238,8 @@ just exec uv run --frozen pytest tests/test_issue_forms.py
 These checks validate source paths and form structure, not GitHub rendering or
 submission behavior.
 
-CI runs workflow validation and the repository-local `test-gate`.
+CI runs workflow validation (`validate`) and the repository-local `bootstrap-test-gate`; both are
+required.
 All workflow and action changes ship on merge to `main`; review their consumer
 impact before landing.
 
