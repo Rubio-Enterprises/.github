@@ -42,6 +42,8 @@ CLAUDE_CODE_DEP = "@anthropic-ai/claude-code"
 DEFAULT_SCHEDULE = ["at any time"]
 UNGROUPED_EXPRESSION = "$not($exists(groupName)) or groupName = null"
 WAITS_FOR_PERSON_EXPRESSION = "automerge = false"
+# The docker image groups take only ungrouped updates that merge by themselves
+UNGROUPED_AUTOMERGE_EXPRESSION = f"({UNGROUPED_EXPRESSION}) and automerge = true"
 # The marker .github-private's renovate-release-age.py adds to updates it aged
 RELEASE_AGE_MARKER = "<!-- renovate-release-age:"
 RELEASE_AGE_EXPRESSION = f"$count(prBodyNotes[$contains($, '{RELEASE_AGE_MARKER}')]) > 0"
@@ -49,6 +51,11 @@ RELEASE_AGE_NOTE = (
     "<!-- renovate-release-age: first seen at least 7 days ago -->**Release age:** the central "
     "Renovate runner first saw this image tag at least 7 days ago, so the update may merge by "
     "itself once its checks pass."
+)
+RELEASE_AGE_DIGEST_NOTE = (
+    "<!-- renovate-release-age: digest first seen at least 7 days ago -->**Release age:** the "
+    "central Renovate runner first saw this image tag on this digest at least 7 days ago, so the "
+    "update may merge by itself once its checks pass."
 )
 NON_MAJOR_UPDATES = ["minor", "patch", "pin", "digest", "pinDigest"]
 HELD_POSTURE = {
@@ -154,6 +161,10 @@ def _rule_matches(
         elif expression == WAITS_FOR_PERSON_EXPRESSION:
             # Renovate evaluates matchJsonata against the config the earlier rules left.
             matches.append(resolved.get("automerge") is False)
+        elif expression == UNGROUPED_AUTOMERGE_EXPRESSION:
+            matches.append(
+                resolved.get("groupName") is None and resolved.get("automerge") is True
+            )
         elif expression == RELEASE_AGE_EXPRESSION:
             # The central runner's global rules set prBodyNotes before any preset rule.
             notes = resolved.get("prBodyNotes") or []
@@ -445,13 +456,16 @@ class RenovateConfigContractTests(unittest.TestCase):
                     self.assertEqual(resolved["groupSlug"], "python-runtime")
                     self.assertEqual(resolved["automerge"], automerge)
                     self.assertEqual(resolved["draftPR"], update == "major")
-        # Other images, including other images named python, keep their own branches.
-        # Docker Hub images keep the standing automerge; images on other registries are
-        # merged by a person (UndatedRegistryImageTests).
+        # Other images, including other images named python, stay out of the Python group.
+        # Docker Hub images keep the standing automerge and join the image group; images on
+        # other registries are merged by a person on their own branches
+        # (UndatedRegistryImageTests, DockerImageGroupTests).
         for name, automerge in (("node", True), ("ghcr.io/astral-sh/uv", False), ("ghcr.io/example/python", False), ("pypy", True)):
             with self.subTest(image=name):
                 resolved = _resolve_dependency({"manager": "dockerfile", "datasource": "docker", "depName": name, "packageName": name, "currentVersion": "3.14.6", "updateType": "minor"})
-                self.assertNotIn("groupSlug", resolved)
+                self.assertEqual(
+                    resolved.get("groupSlug"), "docker-stable-non-major" if automerge else None
+                )
                 self.assertEqual(resolved["automerge"], automerge)
 
     def test_workflow_python_minor_does_not_hold_other_actions(self) -> None:
@@ -1406,10 +1420,15 @@ class RenovateConfigContractTests(unittest.TestCase):
             rule for rule in CONFIG["packageRules"]
             if any("groupName" in expression for expression in rule.get("matchJsonata", []))
         ]
-        self.assertEqual(len(guarded), 6)
+        self.assertEqual(len(guarded), 8)
         for rule in guarded:
             with self.subTest(group=rule["groupName"]):
-                self.assertEqual(rule["matchJsonata"], [UNGROUPED_EXPRESSION])
+                expected = (
+                    UNGROUPED_AUTOMERGE_EXPRESSION
+                    if rule.get("matchDatasources") == ["docker"]
+                    else UNGROUPED_EXPRESSION
+                )
+                self.assertEqual(rule["matchJsonata"], [expected])
 
     def test_ungrouped_npm_and_cargo_updates_join_their_rolling_groups(self) -> None:
         cases = [
@@ -1522,6 +1541,7 @@ class RenovateConfigContractTests(unittest.TestCase):
         for group_name in (
             "pre-1.0 npm dependencies", "pre-1.0 cargo dependencies",
             "pre-1.0 dependency pins", "mise-cli", "uv-cli",
+            "stable non-major docker images", "pre-1.0 docker images",
         ):
             with self.subTest(group=group_name):
                 self.assertNotIn("automerge", _rule_with_group(group_name))
@@ -1985,25 +2005,61 @@ class UndatedRegistryImageTests(unittest.TestCase):
                         self.assertEqual(resolved["minimumReleaseAgeBehaviour"],
                                          "timestamp-optional")
 
-    def test_the_marker_never_arms_digests_majors_or_other_images(self) -> None:
-        aged = {"prBodyNotes": [RELEASE_AGE_NOTE]}
+    def test_digests_the_central_runner_aged_merge_by_themselves(self) -> None:
+        aged = {"prBodyNotes": [RELEASE_AGE_DIGEST_NOTE]}
+        for name in self.NON_HUB + self.THIRD_PARTY_HUB:
+            for version in ("2.7.5", "0.8.15", "latest"):
+                for update in ("digest", "pinDigest"):
+                    with self.subTest(image=name, version=version, update=update):
+                        resolved = _resolve_dependency({
+                            "manager": "docker-compose", "datasource": "docker",
+                            "depName": name, "packageName": name, "fileName": "compose.yaml",
+                            "currentVersion": version, "updateType": update,
+                        }, aged)
+                        self.assertTrue(resolved["automerge"])
+                        self.assertFalse(resolved["platformAutomerge"])
+                        self.assertFalse(resolved["draftPR"])
+                        self.assertEqual(resolved["prPriority"], 0)
+                        self.assertEqual(resolved["minimumReleaseAgeBehaviour"],
+                                         "timestamp-optional")
+                        self.assertEqual(resolved["minimumReleaseAge"], "7 days")
+
+    def test_digest_rearm_rule_follows_the_docker_hub_digest_rules(self) -> None:
+        rules = CONFIG["packageRules"]
+        index = next(i for i, rule in enumerate(rules)
+                     if RELEASE_AGE_EXPRESSION in rule.get("matchJsonata", [])
+                     and "digest" in rule.get("matchUpdateTypes", []))
+        self.assertEqual({key: value for key, value in rules[index].items() if key != "description"}, {
+            "matchDatasources": ["docker"],
+            "matchUpdateTypes": ["digest", "pinDigest"],
+            "matchJsonata": [RELEASE_AGE_EXPRESSION],
+            "automerge": True,
+        })
+        hub_digest_rules = [i for i, rule in enumerate(rules)
+                            if rule.get("matchUpdateTypes") == ["digest", "pinDigest"]
+                            and "minimumReleaseAgeBehaviour" in rule]
+        self.assertEqual(len(hub_digest_rules), 2)
+        self.assertGreater(index, max(hub_digest_rules))
+        self.assertLess(index, rules.index(next(rule for rule in rules if "prPriority" in rule)))
+
+    def test_the_marker_never_arms_majors_or_other_images(self) -> None:
         for name in self.NON_HUB:
-            for update in ("digest", "pinDigest"):
-                with self.subTest(image=name, update=update):
+            for note in (RELEASE_AGE_NOTE, RELEASE_AGE_DIGEST_NOTE):
+                with self.subTest(image=name, update="major", note=note[:45]):
                     resolved = _resolve_dependency({
                         "manager": "docker-compose", "datasource": "docker", "depName": name,
                         "packageName": name, "fileName": "compose.yaml",
-                        "currentVersion": "2.7.5", "updateType": update,
-                    }, aged)
+                        "currentVersion": "2.7.5", "updateType": "major",
+                    }, {"prBodyNotes": [note]})
+                    self.assertEqual({key: resolved[key] for key in HELD_POSTURE}, HELD_POSTURE)
+        # Unmarked digests still need a person
+        for name in self.NON_HUB + self.THIRD_PARTY_HUB:
+            for update in ("digest", "pinDigest"):
+                with self.subTest(image=name, update=update):
+                    resolved = self._image(name, update, "2.7.5")
                     self.assertFalse(resolved["automerge"])
                     self.assertEqual(resolved["prPriority"], -1)
-            with self.subTest(image=name, update="major"):
-                resolved = _resolve_dependency({
-                    "manager": "docker-compose", "datasource": "docker", "depName": name,
-                    "packageName": name, "fileName": "compose.yaml",
-                    "currentVersion": "2.7.5", "updateType": "major",
-                }, aged)
-                self.assertEqual({key: resolved[key] for key in HELD_POSTURE}, HELD_POSTURE)
+        aged = {"prBodyNotes": [RELEASE_AGE_NOTE]}
         # A marker on a Docker Hub image changes nothing: those keep their own dates
         python_minor = _resolve_dependency({
             "manager": "docker-compose", "datasource": "docker", "depName": "python",
@@ -2011,13 +2067,26 @@ class UndatedRegistryImageTests(unittest.TestCase):
             "currentVersion": "3.14.6", "updateType": "minor",
         }, aged)
         self.assertFalse(python_minor["automerge"])
+        # A digest marker on an official or first-party image changes nothing either
+        for name, update in (("postgres", "pinDigest"), ("ghcr.io/rubio-enterprises/base", "digest")):
+            with self.subTest(image=name, update=update):
+                unmarked = self._image(name, update, "3.0.0")
+                marked = _resolve_dependency({
+                    "manager": "docker-compose", "datasource": "docker", "depName": name,
+                    "packageName": name, "fileName": "compose.yaml",
+                    "currentVersion": "3.0.0", "updateType": update,
+                }, {"prBodyNotes": [RELEASE_AGE_DIGEST_NOTE]})
+                self.assertEqual({key: value for key, value in marked.items() if key != "prBodyNotes"},
+                                 {key: value for key, value in unmarked.items() if key != "prBodyNotes"})
         # Other notes do not arm it
-        other = _resolve_dependency({
-            "manager": "docker-compose", "datasource": "docker",
-            "depName": "lscr.io/linuxserver/grocy", "packageName": "lscr.io/linuxserver/grocy",
-            "fileName": "compose.yaml", "currentVersion": "4.7.1", "updateType": "patch",
-        }, {"prBodyNotes": ["Release age: written by hand"]})
-        self.assertFalse(other["automerge"])
+        for update in ("patch", "digest"):
+            with self.subTest(update=update):
+                other = _resolve_dependency({
+                    "manager": "docker-compose", "datasource": "docker",
+                    "depName": "lscr.io/linuxserver/grocy", "packageName": "lscr.io/linuxserver/grocy",
+                    "fileName": "compose.yaml", "currentVersion": "4.7.1", "updateType": update,
+                }, {"prBodyNotes": ["Release age: written by hand"]})
+                self.assertFalse(other["automerge"])
 
     def test_rearm_rule_mirrors_the_undated_rule_and_sits_right_after_it(self) -> None:
         rules = CONFIG["packageRules"]
@@ -2135,9 +2204,11 @@ class UndatedRegistryImageTests(unittest.TestCase):
         self.assertEqual(len(automerge_rules), 2)
         self.assertGreater(index, max(automerge_rules))
         # Other registries, the release-age re-arm, the Docker Hub digest pair, the official
-        # digest age exemption, the person-merge priority, the held rule.
-        self.assertEqual(index, len(rules) - 7)
+        # digest age exemption, the release-age digest re-arm, the two docker image groups, the
+        # person-merge priority, the held rule.
+        self.assertEqual(index, len(rules) - 10)
         self.assertEqual(rules[index + 1]["matchJsonata"], [RELEASE_AGE_EXPRESSION])
+        self.assertEqual(rules[index + 5]["matchJsonata"], [RELEASE_AGE_EXPRESSION])
         hub, official, no_wait = rules[index + 2], rules[index + 3], rules[index + 4]
         self.assertFalse(hub["automerge"])
         self.assertTrue(official["automerge"])
@@ -2271,6 +2342,183 @@ class PersonMergePriorityTests(unittest.TestCase):
         # The same rule repeated after the repository's hold matches.
         held = {**resolved, "automerge": False}
         self.assertTrue(_rule_matches(self._rule(), dependency, held))
+
+
+class DockerImageGroupTests(unittest.TestCase):
+    """Docker image updates that merge by themselves share one rolling PR per repository.
+
+    Renovate automerges a branch only when every upgrade in it has automerge on
+    (workers/repository/updates/generate.ts in 45.1.0), so a held image must never join.
+    """
+
+    STABLE = ("stable non-major docker images", "docker-stable-non-major")
+    PRE_ONE = ("pre-1.0 docker images", "docker-pre-1-0")
+    AGED = {"prBodyNotes": [RELEASE_AGE_NOTE]}
+    AGED_DIGEST = {"prBodyNotes": [RELEASE_AGE_DIGEST_NOTE]}
+
+    @staticmethod
+    def _image(
+        name: str, update: str, version: str, initial: dict[str, Any] | None = None,
+        manager: str = "docker-compose", current_value: str | None = None,
+    ) -> dict[str, Any]:
+        dependency = {
+            "manager": manager, "datasource": "docker", "depName": name,
+            "packageName": name, "fileName": "compose.yaml", "currentVersion": version,
+            "updateType": update,
+        }
+        if current_value is not None:
+            dependency["currentValue"] = current_value
+        return _resolve_dependency(dependency, initial)
+
+    def _assert_group(self, resolved: dict[str, Any], group: tuple[str, str]) -> None:
+        self.assertEqual((resolved["groupName"], resolved.get("groupSlug")), group)
+        self.assertTrue(resolved["automerge"])
+        self.assertFalse(resolved["platformAutomerge"])
+        self.assertFalse(resolved["draftPR"])
+        self.assertEqual(resolved["prPriority"], 0)
+
+    def _assert_not_in_a_docker_group(self, resolved: dict[str, Any]) -> None:
+        self.assertNotIn(
+            (resolved["groupName"], resolved.get("groupSlug")), (self.STABLE, self.PRE_ONE)
+        )
+
+    def test_stable_images_that_merge_by_themselves_share_one_group(self) -> None:
+        cases = {
+            "Docker Hub tag": ("grafana/grafana", "12.1.0", ("minor", "patch"), None),
+            "Docker Official Image tag": ("postgres", "16.15-alpine", ("minor", "patch"), None),
+            "Docker Official Image digest": ("redis", "8.2-alpine", ("digest",), None),
+            "untagged official digest": ("busybox", "latest", ("digest",), None),
+            "first-party image": (
+                "ghcr.io/rubio-enterprises/karakeep", "1.4.0", ("minor", "patch", "digest"), None,
+            ),
+            "aged tag on another registry": (
+                "ghcr.io/home-assistant/home-assistant", "2026.11.2", ("minor", "patch"),
+                self.AGED,
+            ),
+            "aged digest on another registry": (
+                "lscr.io/linuxserver/grocy", "4.7.1", ("digest",), self.AGED_DIGEST,
+            ),
+            "aged third-party Docker Hub digest": (
+                "dgtlmoon/sockpuppetbrowser", "latest", ("digest",), self.AGED_DIGEST,
+            ),
+        }
+        for name, (image, version, updates, initial) in cases.items():
+            for update in updates:
+                with self.subTest(name, update=update):
+                    self._assert_group(self._image(image, update, version, initial), self.STABLE)
+
+    def test_pre_one_images_share_a_separate_group(self) -> None:
+        cases = {
+            "Docker Hub tag": ("prom/alertmanager", "0.35.0", ("minor", "patch"), None),
+            "v-prefixed Docker Hub tag": ("example/tool", "v0.9.1", ("minor", "patch"), None),
+            "first-party image": (
+                "ghcr.io/rubio-enterprises/issue-triage", "0.3.5", ("patch", "digest"), None,
+            ),
+            "aged tag on another registry": (
+                "ghcr.io/0xerr0r/blocky", "0.36.0", ("minor", "patch"), self.AGED,
+            ),
+        }
+        for name, (image, version, updates, initial) in cases.items():
+            for update in updates:
+                with self.subTest(name, update=update):
+                    self._assert_group(self._image(image, update, version, initial), self.PRE_ONE)
+        self.assertNotEqual(self.STABLE[1], self.PRE_ONE[1])
+
+    def test_held_images_never_join_a_group(self) -> None:
+        cases = {
+            "unaged tag on another registry": ("ghcr.io/aquasecurity/trivy", "minor", "1.2.0", None),
+            "unaged pre-1.0 tag on another registry": (
+                "ghcr.io/astral-sh/uv", "patch", "0.13.12", None,
+            ),
+            "unaged digest on another registry": (
+                "lscr.io/linuxserver/grocy", "digest", "4.7.1", None,
+            ),
+            "third-party Docker Hub digest": ("dgtlmoon/sockpuppetbrowser", "digest", "latest", None),
+            "pre-1.0 third-party Docker Hub digest": ("grafana/grafana", "digest", "0.9.1", None),
+        }
+        for name, (image, update, version, initial) in cases.items():
+            with self.subTest(name):
+                resolved = self._image(image, update, version, initial)
+                self.assertFalse(resolved["automerge"])
+                self.assertEqual(resolved["prPriority"], -1)
+                self.assertIsNone(resolved["groupName"])
+
+    def test_python_minor_stays_held_in_the_python_runtime_group(self) -> None:
+        for name in ("python", "docker.io/library/python"):
+            with self.subTest(name):
+                resolved = self._image(name, "minor", "3.14.7-slim")
+                self.assertFalse(resolved["automerge"])
+                self.assertEqual(resolved["groupSlug"], "python-runtime")
+                self.assertEqual(resolved["prPriority"], -1)
+        # Its digest also keeps the narrower group rather than joining the image group
+        self.assertEqual(self._image("python", "digest", "3.13-slim")["groupSlug"], "python-runtime")
+
+    def test_majors_stay_held_drafts_outside_the_groups(self) -> None:
+        for image, version, initial in (
+            ("postgres", "16.15-alpine", None),
+            ("grafana/grafana", "12.1.0", None),
+            ("ghcr.io/rubio-enterprises/grocery-cli", "2.4.0", None),
+            ("ghcr.io/home-assistant/home-assistant", "2026.11.2", self.AGED),
+            ("prom/alertmanager", "0.35.0", None),
+        ):
+            with self.subTest(image):
+                resolved = self._image(image, "major", version, initial)
+                self.assertEqual({key: resolved[key] for key in HELD_POSTURE}, HELD_POSTURE)
+                self._assert_not_in_a_docker_group(resolved)
+
+    def test_narrower_groups_keep_their_images(self) -> None:
+        base = self._image(
+            "ghcr.io/rubio-enterprises/base", "digest", "main", manager="dockerfile",
+            current_value="main",
+        )
+        self.assertEqual(base["groupSlug"], "standards-base-and-runner")
+        service = self._image("postgres", "patch", "16.15", manager="github-actions")
+        self.assertEqual(service["groupSlug"], "github-actions")
+        earlier_group = self._image(
+            "temporalio/server", "patch", "1.29.1",
+            {"groupName": "temporal", "groupSlug": "temporal"},
+        )
+        self.assertEqual(earlier_group["groupSlug"], "temporal")
+
+    def test_groups_sit_after_every_image_automerge_rule_and_before_priority(self) -> None:
+        rules = CONFIG["packageRules"]
+        groups = [
+            i for i, rule in enumerate(rules)
+            if rule.get("matchJsonata") == [UNGROUPED_AUTOMERGE_EXPRESSION]
+        ]
+        self.assertEqual([rules[i]["groupName"] for i in groups], [self.STABLE[0], self.PRE_ONE[0]])
+        self.assertEqual(groups[1], groups[0] + 1)
+        for i in groups:
+            rule = rules[i]
+            self.assertEqual(rule["matchDatasources"], ["docker"])
+            self.assertEqual(rule["matchUpdateTypes"], ["minor", "patch", "digest"])
+            self.assertNotIn("automerge", rule)
+        self.assertEqual(rules[groups[0]]["matchCurrentVersion"], "!/^v?0/")
+        self.assertEqual(rules[groups[1]]["matchCurrentVersion"], "/^v?0/")
+        # Every rule that sets automerge for a docker image, or for every update, comes first,
+        # except the held rule, which no grouped update type reaches.
+        for i, rule in enumerate(rules):
+            if "automerge" not in rule or i < groups[0]:
+                continue
+            with self.subTest(rule=i):
+                self.assertEqual(rule["matchUpdateTypes"], ["major"])
+        self.assertEqual(groups[1] + 1, rules.index(PersonMergePriorityTests._rule()))
+
+    def test_a_repository_hold_must_also_clear_the_group(self) -> None:
+        # A repository's own rules apply after this preset, which groups the update while its
+        # automerge is still on, so a repository hold alone would hold the whole group.
+        dependency = {
+            "manager": "custom.regex", "datasource": "docker",
+            "depName": "ghcr.io/aquasecurity/trivy", "packageName": "ghcr.io/aquasecurity/trivy",
+            "fileName": "cue/mac/images_catalog.cue", "currentVersion": "1.2.0",
+            "updateType": "minor",
+        }
+        resolved = _resolve_dependency(dependency, self.AGED)
+        self._assert_group(resolved, self.STABLE)
+        # Had the hold come first, the guard would have kept the update out.
+        group = _rule_with_group(self.STABLE[0])
+        held = {**resolved, "automerge": False, "groupName": None}
+        self.assertFalse(_rule_matches(group, dependency, held))
 
 
 class MiseOwnedToolTests(unittest.TestCase):

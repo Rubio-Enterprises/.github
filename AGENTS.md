@@ -82,7 +82,10 @@ preset are retired (standards v2 flag day, 2026-10-31).
 | `bump-brew.yml` | Bumps a `:git`-strategy Homebrew formula in `homebrew-tap` to the **release tag that triggered the caller** — rewrites the top-level source `tag:` + `revision:` and inserts/updates `version` (no tarball/sha256, since `:git` formulae build from source) |
 
 `bootstrap-test-gate.yml`, `copilot-setup-steps.yml` and `workflow-validation.yml` are this repo's own
-ops, not reusables: the bootstrap gate runs `tests/` and reports the `test-gate` context;
+ops, not reusables: the bootstrap gate runs `tests/` and the dependency review and reports
+`bootstrap-test-gate`, which `.github-private` requires with `validate` (`just check`). Keep
+both names unique among this repository's pull-request checks: its own skipped runs of the
+injected workflows report `test-gate`, `dependency-review` and their other job names;
 `copilot-setup-steps` pins Copilot to a hosted runner because this repo is public.
 
 `bump-brew.yml` is invoked from a consumer's **release/tag workflow**, not from `standards.yml` (the Go/Swift CLIs that ship a `:git` formula in the tap call it on release). Push auth: preferred is the **rubio-tap-push App** — callers use `secrets: inherit` and the reusable mints a per-run token (contents:write, scoped to the tap repo) from the `TAP_PUSH_APP_ID`/`TAP_PUSH_APP_PRIVATE_KEY` org secrets. A caller that does not pass them fails fast with an explicit error. **Filename ≠ display name** — the file is `bump-brew.yml` (renamed from `bump-homebrew-git`) but its internal `name:` still reads `bump-homebrew-git (reusable)`; `uses:` the *path* `…/bump-brew.yml@main`.
@@ -187,9 +190,12 @@ release for this repository. Recover regressions through reviewed reverts.
     The central runner ages non-Docker-Hub tags itself: it offers Renovate only tags it
     first saw at least seven days ago and marks those minor and patch updates with
     `<!-- renovate-release-age:` in `prBodyNotes`. The rule after the undated rule re-arms
-    automerge only for marked updates, so keep that text equal to
-    `.github-private`'s `.github/scripts/renovate-release-age.py`. Unmarked updates,
-    digests and majors keep the posture above.
+    automerge only for marked updates. The runner also marks a digest or `pinDigest`
+    update of these images and of third-party Docker Hub images when it first saw the
+    tag on that digest at least seven days ago; the rule after the Docker Hub digest rules
+    re-arms those. Keep the marker prefix equal to `.github-private`'s
+    `.github/scripts/renovate-release-age.py`. Unmarked updates and majors keep the
+    posture above.
 
   Stable and pre-1.0 minor, patch, pin, digest and `pinDigest` updates use Renovate-side
   automerge after the applicable release-age checks and green CI. The seven-day default and
@@ -276,6 +282,15 @@ release for this repository. Recover regressions through reviewed reverts.
     `$exists(groupName) = false` never matched and each update opened its own PR.
     Later local groups (GitHub Actions, tool runtime dependencies and first-party tool pins)
     set both name and slug so their safer coupled-update boundaries remain authoritative.
+  - **Docker image groups take only updates that merge by themselves.** Stable and pre-1.0
+    docker minor, patch and digest updates share one rolling branch each per repository.
+    Renovate automerges a branch only when every upgrade in it has automerge on, so one held
+    image would hold the group. Their guard adds `automerge = true`, and the two rules sit
+    after every image hold and re-arm and before the prPriority and held rules, so they read
+    the final preset decision. A repository's own rules run after the preset: a repository
+    that turns automerge off for an image must also clear `groupName` and `groupSlug` as the
+    last of its own `packageRules` (mac-dev-playbook does). `pinDigest` updates never join:
+    Renovate's own `pinDigest` defaults put them in Pin Dependencies between rule passes.
 
   Tool runtime updates to `rubio-cli-kit` or `typer` use `fix(deps)` so release-please
   cuts a tool release. Group related non-major updates: a kit release can raise its Typer
