@@ -64,6 +64,30 @@ of -1. A repository's own rules apply after the preset, so if your `renovate.jso
 turns `automerge` off in its `packageRules`, end them with a copy of that rule (the
 second-to-last rule in `default.json`) to sort your holds last too.
 
+Updates that merge by themselves share rolling pull requests, a stable and a pre-1.0 one
+each: npm and Cargo minor and patch updates, Docker image minor, patch and digest
+updates, and pins (`pin` and `pinDigest`). A branch merges only when all of its updates
+pass, so one failing image holds the others. To take that image out until it is fixed,
+add this rule after your other `packageRules`, naming the image:
+
+```json
+{
+  "description": "Take valkey/valkey out of the org preset's groups until its update passes",
+  "matchDatasources": ["docker"],
+  "matchPackageNames": ["valkey/valkey"],
+  "matchJsonata": ["groupName in ['stable non-major docker images', 'pre-1.0 docker images', 'stable dependency pins', 'pre-1.0 dependency pins']"],
+  "groupName": null,
+  "groupSlug": null
+}
+```
+
+The image's update then gets a pull request of its own and the rest of its group can
+merge. Remove the rule once that update has merged. If your rules turn `automerge` off
+for images, clear every one you hold the same way: drop `matchPackageNames` and start the
+JSONata with `automerge = false and`, as
+[mac-dev-playbook#2197](https://github.com/Rubio-Enterprises/mac-dev-playbook/pull/2197)
+does. A held update in a group holds every update in it.
+
 The shared preset extends the native Dev Container manager to read
 `.github/.devcontainer/devcontainer.json` as well as its default runtime
 locations. Build-definition feature versions remain managed. Docker-datasource
