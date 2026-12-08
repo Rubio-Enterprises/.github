@@ -25,7 +25,7 @@ MACOS = 'test-gate-macos'
 def test_test_route_declared_leg(private, platform, override, declared, expected):
     code, result = run_route(route='test', repository={'private': private, 'custom_properties': {
         'ci-platform': platform, 'ci-size': 'small', 'ci-test-route': override,
-        'ci-test-macos': declared,
+        'ci-test-macos': declared, 'ci-test-macos-only': None,
     }})
     assert code == 0, result
     assert result['calls'] == []
@@ -38,7 +38,7 @@ def test_test_route_declared_leg(private, platform, override, declared, expected
 def test_invalid_macos_concerns_fail_closed(declared):
     code, result = run_route(route='test', repository={'custom_properties': {
         'ci-platform': 'linux', 'ci-size': 'small', 'ci-test-route': None,
-        'ci-test-macos': declared,
+        'ci-test-macos': declared, 'ci-test-macos-only': None,
     }})
     assert code != 0
     assert 'ci-test-macos must contain only' in result['error']
@@ -49,6 +49,7 @@ def test_invalid_macos_concerns_fail_closed(declared):
 def test_macos_execution_cannot_declare_an_extra_leg(platform, override):
     code, result = run_route(route='test', repository={'custom_properties': {
         'ci-platform': platform, 'ci-size': 'small', 'ci-test-route': override, 'ci-test-macos': ['test'],
+        'ci-test-macos-only': None,
     }})
     assert code != 0
     assert 'whose Test Gate runs on Linux' in result['error']
@@ -64,15 +65,80 @@ def test_other_routes_ignore_macos_declaration(route):
     assert result['output']['macos-concerns'] == ''
 
 
-@pytest.mark.parametrize('missing', ['ci-platform', 'ci-size', 'ci-test-route', 'ci-test-macos'])
+@pytest.mark.parametrize('missing', ['ci-platform', 'ci-size', 'ci-test-route', 'ci-test-macos', 'ci-test-macos-only'])
 def test_partial_test_metadata_reads_all_properties(missing):
-    properties = {'ci-platform': 'linux', 'ci-size': 'small', 'ci-test-route': None, 'ci-test-macos': ['test', 'test-e2e']}
+    properties = {'ci-platform': 'linux', 'ci-size': 'small', 'ci-test-route': None, 'ci-test-macos': ['test', 'test-e2e'],
+                  'ci-test-macos-only': ['test-e2e']}
     code, result = run_route(route='test',
                             repository={'custom_properties': {k: v for k, v in properties.items() if k != missing}},
                             properties=[{'property_name': k, 'value': v} for k, v in properties.items()])
     assert code == 0, result
     assert len(result['calls']) == 1
     assert result['output']['macos-concerns'] == 'test test-e2e'
+    assert result['output']['macos-only-concerns'] == 'test-e2e'
+
+
+@pytest.mark.parametrize(('private', 'platform', 'override', 'declared', 'only', 'expected'), [
+    (True, 'macos', 'arm', ['test', 'package'], ['package'], 'package'),
+    (False, 'linux', None, ['package', 'test', 'typecheck'], ['package', 'typecheck', 'package'], 'typecheck package'),
+    (True, 'linux', None, ['test'], None, ''),
+    (True, 'linux', None, ['test'], '', ''),
+    (True, 'linux', None, ['test'], [], ''),
+    (True, 'linux', None, None, None, ''),
+])
+def test_macos_only_concerns_leave_the_linux_leg(private, platform, override, declared, only, expected):
+    code, result = run_route(route='test', repository={'private': private, 'custom_properties': {
+        'ci-platform': platform, 'ci-size': 'small', 'ci-test-route': override,
+        'ci-test-macos': declared, 'ci-test-macos-only': only,
+    }})
+    assert code == 0, result
+    assert result['calls'] == []
+    assert result['output']['platform'] == 'linux'
+    assert result['output']['macos-only-concerns'] == expected
+
+
+@pytest.mark.parametrize(('declared', 'only'), [
+    (['test'], ['package']),
+    (None, ['package']),
+    (['test', 'package'], ['bad']),
+    (['test', 'package'], 'package'),
+    (['test', 'package'], [None]),
+    (['test', 'package'], {}),
+])
+def test_macos_only_concern_must_run_on_the_macos_leg(declared, only):
+    code, result = run_route(route='test', repository={'custom_properties': {
+        'ci-platform': 'linux', 'ci-size': 'small', 'ci-test-route': None,
+        'ci-test-macos': declared, 'ci-test-macos-only': only,
+    }})
+    assert code != 0
+    assert 'ci-test-macos-only must contain only concerns declared in ci-test-macos' in result['error']
+    assert result['output'] == {}
+
+
+@pytest.mark.parametrize(('platform', 'override'), [('macos', None), ('linux', 'macos')])
+def test_macos_test_route_cannot_declare_macos_only_concerns(platform, override):
+    code, result = run_route(route='test', repository={'custom_properties': {
+        'ci-platform': platform, 'ci-size': 'small', 'ci-test-route': override,
+        'ci-test-macos': None, 'ci-test-macos-only': ['package'],
+    }})
+    assert code != 0
+    assert 'ci-test-macos-only must contain only' in result['error']
+
+
+@pytest.mark.parametrize('route', ['auto', 'linux', 'small', 'docker', 'macos'])
+def test_other_routes_ignore_macos_only_declaration(route):
+    code, result = run_route(route=route, repository={'custom_properties': {
+        'ci-platform': 'linux', 'ci-size': 'small', 'ci-test-macos-only': ['bad'],
+    }})
+    assert code == 0, result
+    assert result['output']['macos-only-concerns'] == ''
+
+
+def test_linux_leg_receives_macos_only_concerns_outside_qualification():
+    env = WORKFLOW['jobs']['test-gate-linux']['env']
+    assert env['MACOS_ONLY_CONCERNS'] == (
+        "${{ inputs.qualification-repository == '' && needs.route.outputs.macos-only-concerns || '' }}")
+    assert 'MACOS_ONLY_CONCERNS' not in str(WORKFLOW['jobs']['test-gate-macos'])
 
 
 @pytest.mark.parametrize(('selected', 'expected'), [

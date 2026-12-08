@@ -52,7 +52,7 @@ def run_route(*, route='auto', runners=None, admitted=None, repository=None,
               event_name='push', event=None, comparison=None, compare_error=False,
               inspect_image_inputs=False, run_attempt=1):
     repo = {'id': ID, 'private': True, 'default_branch': 'main', 'custom_properties': {
-        'ci-platform': 'linux', 'ci-size': 'small', 'ci-test-macos': None,
+        'ci-platform': 'linux', 'ci-size': 'small', 'ci-test-macos': None, 'ci-test-macos-only': None,
     }}
     if repository is not None:
         repo.update(repository)
@@ -151,9 +151,11 @@ class ProjectRouteTests(unittest.TestCase):
         live = [{'property_name': 'ci-platform', 'value': 'linux'},
                 {'property_name': 'ci-size', 'value': 'medium'},
                 {'property_name': 'ci-test-route', 'value': None},
-                {'property_name': 'ci-test-macos', 'value': None}]
+                {'property_name': 'ci-test-macos', 'value': None},
+                {'property_name': 'ci-test-macos-only', 'value': None}]
         snapshot = {'custom_properties': {'ci-platform': 'linux', 'ci-size': 'small',
-                                          'ci-test-route': None, 'ci-test-macos': None}}
+                                          'ci-test-route': None, 'ci-test-macos': None,
+                                          'ci-test-macos-only': None}}
         for route in ('auto', 'linux', 'test'):
             with self.subTest(route=route):
                 first = self.assert_route([f'ci-{ID}-org-ops-small'], image=True, route=route,
@@ -238,7 +240,7 @@ class ProjectRouteTests(unittest.TestCase):
             ("arm", ["linux-arm64"], "linux"),
             ("macos", ["macos-arm64"], "macos"),
         ):
-            properties = {"ci-platform": "linux", "ci-size": "small", "ci-test-macos": None, "ci-test-route": override}
+            properties = {"ci-platform": "linux", "ci-size": "small", "ci-test-macos": None, "ci-test-macos-only": None, "ci-test-route": override}
             with self.subTest(override=override):
                 result = self.assert_route(labels, image=override in ("small", "medium"),
                                            route="test", repository={"custom_properties": properties})
@@ -263,7 +265,7 @@ class ProjectRouteTests(unittest.TestCase):
     def test_unset_test_override_uses_platform_and_size_defaults(self):
         for override in (None, ""):
             self.assert_route(["macos-arm64"], route="test", repository={"custom_properties": {
-                "ci-platform": "macos", "ci-size": "medium", "ci-test-macos": None, "ci-test-route": override,
+                "ci-platform": "macos", "ci-size": "medium", "ci-test-macos": None, "ci-test-macos-only": None, "ci-test-route": override,
             }})
         self.assert_route([f"ci-{ID}-org-ops-small"], image=True, route="test",
                           repository={"custom_properties": None}, properties=[])
@@ -274,7 +276,7 @@ class ProjectRouteTests(unittest.TestCase):
             with self.subTest(override=override):
                 self.assert_route([expected], route="test", repository={
                     "private": False, "custom_properties": {
-                        "ci-platform": "linux", "ci-size": "small", "ci-test-macos": None, "ci-test-route": override,
+                        "ci-platform": "linux", "ci-size": "small", "ci-test-macos": None, "ci-test-macos-only": None, "ci-test-route": override,
                     },
                 })
 
@@ -282,7 +284,7 @@ class ProjectRouteTests(unittest.TestCase):
         for override in ("large", "kvm", "vrt", "__proto__", " ", [], False, 1):
             with self.subTest(override=override):
                 code, result = run_route(route="test", repository={"custom_properties": {
-                    "ci-platform": "linux", "ci-size": "small", "ci-test-macos": None, "ci-test-route": override,
+                    "ci-platform": "linux", "ci-size": "small", "ci-test-macos": None, "ci-test-macos-only": None, "ci-test-route": override,
                 }})
                 self.assertEqual(code, 1, result)
                 self.assertEqual(result["output"], {})

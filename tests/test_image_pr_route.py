@@ -23,7 +23,7 @@ def route_event(record=IMAGE_PR, *, route='linux', event_name='pull_request', fi
         event['merge_group'] = {'base_sha': pr['base']['sha'], 'head_sha': pr['head']['sha']}
     repository = {**event['repository'], 'custom_properties': {
         'ci-platform': 'linux', 'ci-size': 'small', 'ci-test-route': None,
-        'ci-test-macos': None, **(properties or {}),
+        'ci-test-macos': None, 'ci-test-macos-only': None, **(properties or {}),
     }, **kwargs.pop('repository', {})}
     if inspect_image_inputs is not None:
         kwargs['inspect_image_inputs'] = inspect_image_inputs

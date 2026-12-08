@@ -12,7 +12,7 @@ remains a separate public-PR job, outside that required context.
 This workflow calls `project-route.yml` with `route: test` and
 `inspect-image-inputs: true`. Other router callers default to no image-input
 inspection. The router reads `ci-platform`, `ci-size`, optional
-`ci-test-route` and `ci-test-macos`. The Linux job uses the returned labels unchanged,
+`ci-test-route`, `ci-test-macos` and `ci-test-macos-only`. The Linux job uses the returned labels unchanged,
 including ARM, with a 120-minute limit. The macOS job has a 60-minute limit and uses
 `macos-runner`. Public tests stay hosted. Route failures fail the aggregate rather
 than silently skipping the required result. See
@@ -55,7 +55,12 @@ The macOS job installs just in both modes when the gate is enabled. Neither mode
   `actions/macos-tools` with `provision: true`, run `bin/setup.sh`, then each declared
   executable `bin/<concern>.sh` directly, in `test typecheck test-e2e package` order.
   A declared missing or non-executable script fails. Locked installation fails if
-  macOS lock entries are missing. The Linux job remains unchanged.
+  macOS lock entries are missing. The Linux job runs every existing concern, except
+  those also listed in `ci-test-macos-only`: a concern that cannot run on Linux, such as
+  a Swift build. The Linux leg skips each with a notice, needs no evidence for it and
+  leaves it out of its artifact name; the macOS leg runs it as declared. The router
+  accepts only concerns declared in `ci-test-macos`, so every concern still runs on a
+  leg. Route a Test Gate whose every concern is macOS-only to `ci-test-route=macos`.
 
 Host-native lanes on Linux or macOS can use `actions/macos-tools` with
 `provision: true` and `runners: ''` to install only repository tools from
@@ -99,7 +104,7 @@ skipped otherwise. Failed, cancelled or unexpectedly skipped legs fail the aggre
 reasoned Opt-out still succeeds through the applicable leg's policy step.
 
 Script existence declares applicability, except for an explicit per-concern Opt-out
-below. Non-executable scripts fail. No test/test-e2e script means no JUnit obligation,
+below and, on the Linux leg, a `ci-test-macos-only` concern. Non-executable scripts fail. No test/test-e2e script means no JUnit obligation,
 not an automatic Opt-out. Tests clear their own
 report directory before execution. Linux non-image jobs tear down Compose services
 and dependency volumes even on failure; external organization caches survive.
@@ -315,7 +320,8 @@ test-gate-<leg>-<concerns>-<kind>-<attempt>[-<representative>]
 ```
 
 - `leg` is `linux` or `macos`, taken from the execution job id.
-- `concerns` is the applicable concern set, excluding per-concern Opt-outs, in
+- `concerns` is the applicable concern set, excluding per-concern Opt-outs and, on
+  Linux, `ci-test-macos-only` concerns, in
   `test-typecheck-test-e2e-package` order, joined with hyphens, or `none`. It is announced before scripts run, not reduced
   when one fails. macOS shape mode uses the same existing-concern selection as
   Linux; leg mode uses its declared concerns in canonical order.

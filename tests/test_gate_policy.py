@@ -17,14 +17,15 @@ def policy(root, text):
     path.write_text(text)
 
 
-def read(root, mode=None, declared=''):
+def read(root, mode=None, declared='', only=''):
     output = root / 'output'
     output.write_text('')
     command = [sys.executable, str(READER)]
     if mode:
         command += ['--select', mode]
     result = subprocess.run(command, cwd=root, capture_output=True, text=True,
-                            env={**os.environ, 'GITHUB_OUTPUT': str(output), 'MACOS_CONCERNS': declared})
+                            env={**os.environ, 'GITHUB_OUTPUT': str(output), 'MACOS_CONCERNS': declared,
+                                 'MACOS_ONLY_CONCERNS': only})
     return result, dict(line.split('=', 1) for line in output.read_text().splitlines())
 
 
@@ -120,6 +121,82 @@ def test_concern_optout_keeps_script_but_removes_execution_evidence_and_artifact
     assert f'::notice::Test Gate concern {concern} opted out' in result.stderr
     assert 'reason recorded in .github/standards.toml' in result.stderr
     assert ('package' in values) == ('package' in expected)
+
+
+@pytest.mark.parametrize(('only', 'expected'), [
+    ('package', ['test', 'typecheck', 'test-e2e']),
+    ('test package', ['typecheck', 'test-e2e']),
+    ('test typecheck test-e2e package', []),
+    ('', ['test', 'typecheck', 'test-e2e', 'package']),
+])
+def test_linux_leg_skips_macos_only_concerns(tmp_path, only, expected):
+    scripts(tmp_path)
+    result, output = read(tmp_path, 'linux', only=only)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == expected
+    assert output['artifact-concerns'] == ('-'.join(expected) or 'none')
+    assert output['concerns'].split() == [c for c in expected if c in ('test', 'test-e2e')]
+    for concern in only.split():
+        assert f'::notice::Test Gate concern {concern} runs only on the macOS leg' in result.stderr
+    assert (tmp_path / 'bin/package.sh').exists()
+
+
+@pytest.mark.parametrize('declared', ['', 'test package'])
+def test_macos_leg_ignores_macos_only_concerns(tmp_path, declared):
+    scripts(tmp_path)
+    result, output = read(tmp_path, 'macos', declared, only='test package')
+    assert result.returncode == 0, result.stderr
+    expected = declared.split() or ['test', 'typecheck', 'test-e2e', 'package']
+    assert result.stdout.split() == expected
+    assert 'runs only on the macOS leg' not in result.stderr
+
+
+def test_macos_only_combines_with_a_concern_optout(tmp_path):
+    scripts(tmp_path)
+    policy(tmp_path, '[test-gate.typecheck]\noff = "tracked"')
+    result, output = read(tmp_path, 'linux', only='package')
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ['test', 'test-e2e']
+    assert output['artifact-concerns'] == 'test-test-e2e'
+    assert '::notice::Test Gate concern typecheck opted out' in result.stderr
+    assert '::notice::Test Gate concern package runs only on the macOS leg' in result.stderr
+
+
+def test_whole_optout_reports_no_macos_only_concern(tmp_path):
+    scripts(tmp_path)
+    policy(tmp_path, '[test-gate]\noff = "Documentation only"')
+    result, output = read(tmp_path, 'linux', only='package')
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == []
+    assert output['artifact-concerns'] == 'none'
+    assert 'runs only on the macOS leg' not in result.stderr
+
+
+@pytest.mark.parametrize('only', ['bad', 'package e2e', 'Package'])
+def test_unknown_macos_only_concern_fails_closed(tmp_path, only):
+    scripts(tmp_path)
+    result, output = read(tmp_path, 'linux', only=only)
+    assert result.returncode != 0
+    assert '::error::invalid MACOS_ONLY_CONCERNS: unknown concern' in result.stderr
+    assert output == {}
+
+
+def test_linux_workflow_leaves_macos_only_concern_to_the_macos_leg(tmp_path):
+    scripts(tmp_path)
+    linux, output = run_shell('Run Lifecycle Scripts', tmp_path, job='test-gate-linux', CI_IMAGE='true',
+                              MACOS_ONLY_CONCERNS='package', PATH=f'{tmp_path / "bin"}:{os.environ["PATH"]}')
+    assert linux.returncode == 0, linux.stderr
+    assert (tmp_path / 'ran').read_text().splitlines() == ['test', 'typecheck', 'test-e2e']
+    values = dict(line.split('=', 1) for line in output.splitlines())
+    assert values['artifact-concerns'] == 'test-typecheck-test-e2e'
+    assert 'package' not in values
+    assert junit(tmp_path, concerns=values['concerns']).returncode == 0
+    (tmp_path / 'ran').unlink()
+    macos, output = run_shell('Run Lifecycle Scripts', tmp_path, job='test-gate-macos', MACOS_CONCERNS='test package',
+                              MACOS_ONLY_CONCERNS='package', PATH=f'{tmp_path / "bin"}:{os.environ["PATH"]}')
+    assert macos.returncode == 0, macos.stderr
+    assert (tmp_path / 'ran').read_text().splitlines() == ['test', 'package']
+    assert dict(line.split('=', 1) for line in output.splitlines())['package'] == 'true'
 
 
 @pytest.mark.parametrize('job', ['test-gate-linux', 'test-gate-macos'])
