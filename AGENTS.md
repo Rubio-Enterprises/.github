@@ -274,6 +274,15 @@ release for this repository. Recover regressions through reviewed reverts.
     `$exists(groupName) = false` never matched and each update opened its own PR.
     Later local groups (GitHub Actions, tool runtime dependencies and first-party tool pins)
     set both name and slug so their safer coupled-update boundaries remain authoritative.
+  - **Docker image groups take only updates that merge by themselves.** Stable and pre-1.0
+    docker minor, patch and digest updates share one rolling branch each per repository.
+    Renovate automerges a branch only when every upgrade in it has automerge on, so one held
+    image would hold the group. Their guard adds `automerge = true`, and the two rules sit
+    after every image hold and re-arm and before the prPriority and held rules, so they read
+    the final preset decision. A repository's own rules run after the preset: a repository
+    that turns automerge off for an image must also clear `groupName` and `groupSlug` as the
+    last of its own `packageRules` (mac-dev-playbook does). `pinDigest` updates never join:
+    Renovate's own `pinDigest` defaults put them in Pin Dependencies between rule passes.
 
   Tool runtime updates to `rubio-cli-kit` or `typer` use `fix(deps)` so release-please
   cuts a tool release. Group related non-major updates: a kit release can raise its Typer
