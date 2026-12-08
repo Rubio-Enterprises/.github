@@ -52,6 +52,11 @@ RELEASE_AGE_NOTE = (
     "Renovate runner first saw this image tag at least 7 days ago, so the update may merge by "
     "itself once its checks pass."
 )
+RELEASE_AGE_DIGEST_NOTE = (
+    "<!-- renovate-release-age: digest first seen at least 7 days ago -->**Release age:** the "
+    "central Renovate runner first saw this image tag on this digest at least 7 days ago, so the "
+    "update may merge by itself once its checks pass."
+)
 NON_MAJOR_UPDATES = ["minor", "patch", "pin", "digest", "pinDigest"]
 HELD_POSTURE = {
     "draftPR": True,
@@ -2000,25 +2005,61 @@ class UndatedRegistryImageTests(unittest.TestCase):
                         self.assertEqual(resolved["minimumReleaseAgeBehaviour"],
                                          "timestamp-optional")
 
-    def test_the_marker_never_arms_digests_majors_or_other_images(self) -> None:
-        aged = {"prBodyNotes": [RELEASE_AGE_NOTE]}
+    def test_digests_the_central_runner_aged_merge_by_themselves(self) -> None:
+        aged = {"prBodyNotes": [RELEASE_AGE_DIGEST_NOTE]}
+        for name in self.NON_HUB + self.THIRD_PARTY_HUB:
+            for version in ("2.7.5", "0.8.15", "latest"):
+                for update in ("digest", "pinDigest"):
+                    with self.subTest(image=name, version=version, update=update):
+                        resolved = _resolve_dependency({
+                            "manager": "docker-compose", "datasource": "docker",
+                            "depName": name, "packageName": name, "fileName": "compose.yaml",
+                            "currentVersion": version, "updateType": update,
+                        }, aged)
+                        self.assertTrue(resolved["automerge"])
+                        self.assertFalse(resolved["platformAutomerge"])
+                        self.assertFalse(resolved["draftPR"])
+                        self.assertEqual(resolved["prPriority"], 0)
+                        self.assertEqual(resolved["minimumReleaseAgeBehaviour"],
+                                         "timestamp-optional")
+                        self.assertEqual(resolved["minimumReleaseAge"], "7 days")
+
+    def test_digest_rearm_rule_follows_the_docker_hub_digest_rules(self) -> None:
+        rules = CONFIG["packageRules"]
+        index = next(i for i, rule in enumerate(rules)
+                     if RELEASE_AGE_EXPRESSION in rule.get("matchJsonata", [])
+                     and "digest" in rule.get("matchUpdateTypes", []))
+        self.assertEqual({key: value for key, value in rules[index].items() if key != "description"}, {
+            "matchDatasources": ["docker"],
+            "matchUpdateTypes": ["digest", "pinDigest"],
+            "matchJsonata": [RELEASE_AGE_EXPRESSION],
+            "automerge": True,
+        })
+        hub_digest_rules = [i for i, rule in enumerate(rules)
+                            if rule.get("matchUpdateTypes") == ["digest", "pinDigest"]
+                            and "minimumReleaseAgeBehaviour" in rule]
+        self.assertEqual(len(hub_digest_rules), 2)
+        self.assertGreater(index, max(hub_digest_rules))
+        self.assertLess(index, rules.index(next(rule for rule in rules if "prPriority" in rule)))
+
+    def test_the_marker_never_arms_majors_or_other_images(self) -> None:
         for name in self.NON_HUB:
-            for update in ("digest", "pinDigest"):
-                with self.subTest(image=name, update=update):
+            for note in (RELEASE_AGE_NOTE, RELEASE_AGE_DIGEST_NOTE):
+                with self.subTest(image=name, update="major", note=note[:45]):
                     resolved = _resolve_dependency({
                         "manager": "docker-compose", "datasource": "docker", "depName": name,
                         "packageName": name, "fileName": "compose.yaml",
-                        "currentVersion": "2.7.5", "updateType": update,
-                    }, aged)
+                        "currentVersion": "2.7.5", "updateType": "major",
+                    }, {"prBodyNotes": [note]})
+                    self.assertEqual({key: resolved[key] for key in HELD_POSTURE}, HELD_POSTURE)
+        # Unmarked digests still need a person
+        for name in self.NON_HUB + self.THIRD_PARTY_HUB:
+            for update in ("digest", "pinDigest"):
+                with self.subTest(image=name, update=update):
+                    resolved = self._image(name, update, "2.7.5")
                     self.assertFalse(resolved["automerge"])
                     self.assertEqual(resolved["prPriority"], -1)
-            with self.subTest(image=name, update="major"):
-                resolved = _resolve_dependency({
-                    "manager": "docker-compose", "datasource": "docker", "depName": name,
-                    "packageName": name, "fileName": "compose.yaml",
-                    "currentVersion": "2.7.5", "updateType": "major",
-                }, aged)
-                self.assertEqual({key: resolved[key] for key in HELD_POSTURE}, HELD_POSTURE)
+        aged = {"prBodyNotes": [RELEASE_AGE_NOTE]}
         # A marker on a Docker Hub image changes nothing: those keep their own dates
         python_minor = _resolve_dependency({
             "manager": "docker-compose", "datasource": "docker", "depName": "python",
@@ -2026,13 +2067,26 @@ class UndatedRegistryImageTests(unittest.TestCase):
             "currentVersion": "3.14.6", "updateType": "minor",
         }, aged)
         self.assertFalse(python_minor["automerge"])
+        # A digest marker on an official or first-party image changes nothing either
+        for name, update in (("postgres", "pinDigest"), ("ghcr.io/rubio-enterprises/base", "digest")):
+            with self.subTest(image=name, update=update):
+                unmarked = self._image(name, update, "3.0.0")
+                marked = _resolve_dependency({
+                    "manager": "docker-compose", "datasource": "docker", "depName": name,
+                    "packageName": name, "fileName": "compose.yaml",
+                    "currentVersion": "3.0.0", "updateType": update,
+                }, {"prBodyNotes": [RELEASE_AGE_DIGEST_NOTE]})
+                self.assertEqual({key: value for key, value in marked.items() if key != "prBodyNotes"},
+                                 {key: value for key, value in unmarked.items() if key != "prBodyNotes"})
         # Other notes do not arm it
-        other = _resolve_dependency({
-            "manager": "docker-compose", "datasource": "docker",
-            "depName": "lscr.io/linuxserver/grocy", "packageName": "lscr.io/linuxserver/grocy",
-            "fileName": "compose.yaml", "currentVersion": "4.7.1", "updateType": "patch",
-        }, {"prBodyNotes": ["Release age: written by hand"]})
-        self.assertFalse(other["automerge"])
+        for update in ("patch", "digest"):
+            with self.subTest(update=update):
+                other = _resolve_dependency({
+                    "manager": "docker-compose", "datasource": "docker",
+                    "depName": "lscr.io/linuxserver/grocy", "packageName": "lscr.io/linuxserver/grocy",
+                    "fileName": "compose.yaml", "currentVersion": "4.7.1", "updateType": update,
+                }, {"prBodyNotes": ["Release age: written by hand"]})
+                self.assertFalse(other["automerge"])
 
     def test_rearm_rule_mirrors_the_undated_rule_and_sits_right_after_it(self) -> None:
         rules = CONFIG["packageRules"]
@@ -2150,10 +2204,11 @@ class UndatedRegistryImageTests(unittest.TestCase):
         self.assertEqual(len(automerge_rules), 2)
         self.assertGreater(index, max(automerge_rules))
         # Other registries, the release-age re-arm, the Docker Hub digest pair, the official
-        # digest age exemption, the two docker image groups, the person-merge priority, the
-        # held rule.
-        self.assertEqual(index, len(rules) - 9)
+        # digest age exemption, the release-age digest re-arm, the two docker image groups, the
+        # person-merge priority, the held rule.
+        self.assertEqual(index, len(rules) - 10)
         self.assertEqual(rules[index + 1]["matchJsonata"], [RELEASE_AGE_EXPRESSION])
+        self.assertEqual(rules[index + 5]["matchJsonata"], [RELEASE_AGE_EXPRESSION])
         hub, official, no_wait = rules[index + 2], rules[index + 3], rules[index + 4]
         self.assertFalse(hub["automerge"])
         self.assertTrue(official["automerge"])
@@ -2299,6 +2354,7 @@ class DockerImageGroupTests(unittest.TestCase):
     STABLE = ("stable non-major docker images", "docker-stable-non-major")
     PRE_ONE = ("pre-1.0 docker images", "docker-pre-1-0")
     AGED = {"prBodyNotes": [RELEASE_AGE_NOTE]}
+    AGED_DIGEST = {"prBodyNotes": [RELEASE_AGE_DIGEST_NOTE]}
 
     @staticmethod
     def _image(
@@ -2339,6 +2395,12 @@ class DockerImageGroupTests(unittest.TestCase):
                 "ghcr.io/home-assistant/home-assistant", "2026.11.2", ("minor", "patch"),
                 self.AGED,
             ),
+            "aged digest on another registry": (
+                "lscr.io/linuxserver/grocy", "4.7.1", ("digest",), self.AGED_DIGEST,
+            ),
+            "aged third-party Docker Hub digest": (
+                "dgtlmoon/sockpuppetbrowser", "latest", ("digest",), self.AGED_DIGEST,
+            ),
         }
         for name, (image, version, updates, initial) in cases.items():
             for update in updates:
@@ -2368,8 +2430,8 @@ class DockerImageGroupTests(unittest.TestCase):
             "unaged pre-1.0 tag on another registry": (
                 "ghcr.io/astral-sh/uv", "patch", "0.13.12", None,
             ),
-            "digest on another registry, even marked": (
-                "lscr.io/linuxserver/grocy", "digest", "4.7.1", self.AGED,
+            "unaged digest on another registry": (
+                "lscr.io/linuxserver/grocy", "digest", "4.7.1", None,
             ),
             "third-party Docker Hub digest": ("dgtlmoon/sockpuppetbrowser", "digest", "latest", None),
             "pre-1.0 third-party Docker Hub digest": ("grafana/grafana", "digest", "0.9.1", None),
