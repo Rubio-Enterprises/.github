@@ -40,19 +40,9 @@ if [ -n "$RUNNERS" ]; then
     cp "$STANDARDS_SOURCE/mise/standards.toml" "$base/mise/standards.toml"
     cp "$STANDARDS_SOURCE/mise/standards.lock" "$base/mise/mise.lock"
   else
-    image="$(awk '/^FROM ghcr.io\/rubio-enterprises\/base:/ { print $2; exit }' Dockerfile)"
-    test -n "$image"
-    version="${image%@*}"
-    version="${version##*:}"
-    case "$version" in main) version=latest ;; v*) version="${version#v}" ;; esac
     work=$(mktemp -d "$RUNNER_TEMP/macos-tools-package.XXXXXX")
     trap 'rm -rf "$work"' EXIT
-    # npm expands the token placeholder from its environment
-    NODE_AUTH_TOKEN="$GITHUB_TOKEN" env \
-      'npm_config_@rubio-enterprises:registry=https://npm.pkg.github.com' \
-      "npm_config_//npm.pkg.github.com/:_authToken=\${NODE_AUTH_TOKEN}" \
-      npm pack "@rubio-enterprises/standards@$version" --ignore-scripts --pack-destination "$work" >/dev/null
-    tar -xzf "$work/"*.tgz -C "$work" package/mise
+    bash "$GITHUB_ACTION_PATH/standards-package.sh" "$work/package"
     cp "$work/package/mise/standards.toml" "$base/mise/standards.toml"
     cp "$work/package/mise/standards.lock" "$base/mise/mise.lock"
   fi

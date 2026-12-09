@@ -358,6 +358,12 @@ workflow. Keep `scripts/test-gate-policy.py`, its `--select linux|macos` interfa
 stdout concern list, and `opted-out`, `concerns` and `artifact-concerns` outputs
 compatible with workflows already created. Add a compatible interface first,
 change callers separately, and retain the older interface for queued runs.
+The same holds for `--opt-out-reason`, which prints the whole-gate reason on one
+line; for `actions/macos-tools/standards-package.sh`, which fetches the standards
+package for the base a repository's Dockerfile names; and for
+`scripts/test-gate-annotate.py`, which shows `standards test-gate`'s output as log
+groups and annotations. Add each to `main` before a workflow calls it, and keep it
+while one does.
 
 A revert of the workflow must keep the reader file and its compatible interface
 on `main`. Do not revert the reader's introduction by deleting the file. Stop
