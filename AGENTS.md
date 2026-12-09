@@ -278,7 +278,7 @@ release for this repository. Recover regressions through reviewed reverts.
     `v0.5.5` as stable. The standing safe rule and every stable npm, Cargo, and pin group use
     `!/^v?0/`; their pre-1.0 counterparts use the complementary `/^v?0/`.
   - **Stable and pre-1.0 grouping is deliberately disjoint.** npm and Cargo minor/patch updates,
-    plus Renovate's general pin-update branch, have distinct current-version predicates, names,
+    plus pin and pinDigest updates, have distinct current-version predicates, names,
     and slugs. Both inherit their respective standing automerge rules. A pre-1.0 update
     that fails its checks cannot stall the stable branch. These rules apply only when no
     earlier rule has assigned `groupName`, preserving narrower monorepo groups.
@@ -294,8 +294,17 @@ release for this repository. Recover regressions through reviewed reverts.
     after every image hold and re-arm and before the prPriority and held rules, so they read
     the final preset decision. A repository's own rules run after the preset: a repository
     that turns automerge off for an image must also clear `groupName` and `groupSlug` as the
-    last of its own `packageRules` (mac-dev-playbook does). `pinDigest` updates never join:
-    Renovate's own `pinDigest` defaults put them in Pin Dependencies between rule passes.
+    last of its own `packageRules` (mac-dev-playbook does). README.md shows that rule and
+    the one that takes a single failing image out. Docker Hub `python` digests join these
+    groups rather than the python runtime group, which keeps only version updates.
+  - **Pin groups replace Renovate's Pin Dependencies group.** Renovate merges its own `pin`
+    and `pinDigest` objects, which name Pin Dependencies, between its two passes of
+    `packageRules` (`flatten.ts`), so the second pass saw a group and the guarded pin rules
+    never applied: one held pin, usually a third-party image digest, held every pin in the
+    repository for days. The top-level `pin` and `pinDigest` objects clear that group, and the
+    stable and pre-1.0 pin rules carry the docker groups' `automerge = true` guard and sit
+    just before them for the same reason. A held pin opens its own pull request. The test
+    harness models the update-type merge between the two passes.
 
   Tool runtime updates to `rubio-cli-kit` or `typer` use `fix(deps)` so release-please
   cuts a tool release. Group related non-major updates: a kit release can raise its Typer
