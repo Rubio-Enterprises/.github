@@ -218,6 +218,35 @@ def test_package_honors_base_release_and_uses_existing_npm_auth_form(provision, 
     assert [c['tool'] for c in mise] == ['mise'] * 3
 
 
+def test_package_script_unpacks_the_whole_package_for_the_named_base(provision, tmp_path):
+    _, repo, _, runner = provision
+    package = tmp_path / 'full/package'
+    (package / 'bin').mkdir(parents=True)
+    (package / 'bin/standards').write_text('#!/bin/sh\n')
+    (package / 'bin/standards').chmod(0o755)
+    (package / 'mise').mkdir()
+    (package / 'mise/standards.toml').write_text('[tools]\n')
+    archive = tmp_path / 'full.tgz'
+    with tarfile.open(archive, 'w:gz') as stream:
+        stream.add(package, arcname='package')
+    (repo / 'Dockerfile').write_text('FROM ghcr.io/rubio-enterprises/base:v8.1.0 AS dev\n')
+    destination = runner / 'standards-package'
+    result = subprocess.run(
+        ['bash', str(ACTION / 'standards-package.sh'), str(destination)], cwd=repo, text=True,
+        capture_output=True,
+        env={**os.environ, 'PATH': f'{tmp_path / "bin"}:{os.environ["PATH"]}', 'RUNNER_TEMP': str(runner),
+             'GITHUB_TOKEN': 'fixture-token', 'CALLS': str(tmp_path / 'calls'), 'ARCHIVE': str(archive)})
+    assert result.returncode == 0, result.stderr
+    assert os.access(destination / 'bin/standards', os.X_OK)
+    assert (destination / 'mise/standards.toml').is_file()
+    [pack] = [json.loads(line) for line in (tmp_path / 'calls').read_text().splitlines()]
+    assert pack['args'][:3] == ['pack', '@rubio-enterprises/standards@8.1.0', '--ignore-scripts']
+    assert pack['env']['NODE_AUTH_TOKEN'] == 'fixture-token'
+    # Its working directory is gone; only the unpacked package stays
+    assert [path.name for path in runner.iterdir()] == ['standards-package']
+    assert 'fixture-token' not in result.stdout + result.stderr
+
+
 @pytest.mark.parametrize('failure', ['repo', 'runners', 'pack'])
 def test_external_failures_stop_without_exporting_partial_environment(provision, failure):
     run, _, _, _ = provision

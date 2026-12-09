@@ -53,11 +53,15 @@ def select(mode, excluded):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--select', choices=('linux', 'macos'))
+    parser.add_argument('--opt-out-reason', action='store_true', help='print the whole-gate reason on one line')
     args = parser.parse_args()
     try:
         whole, excluded = read_policy()
     except (OSError, ValueError) as error:
         sys.exit(f'::error::invalid {POLICY}: {error}')
+    if args.opt_out_reason:
+        print(' '.join((whole or '').split()))
+        return
     with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
         if args.select is None:
             output.write(f'opted-out={str(whole is not None).lower()}\n')
