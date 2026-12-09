@@ -8,7 +8,7 @@ body:
     attributes:
       value: |
         This form captures the Intent—what is asked and why—for structural improvements that preserve behavior.
-        Decisions, scope and acceptance criteria are added later in Refinement.
+        Acceptance criteria are added later, in refinement.
         Filing does not mean approval; keep answers concise and leave out secrets.
   - type: textarea
     id: problem
@@ -29,13 +29,17 @@ body:
     validations:
       required: true
   - type: textarea
-    id: constraints
+    id: boundaries
     attributes:
-      label: "Constraints"
-      description: 'Optional: name behavior that must not change and limits on any solution. "None" is a valid answer.'
+      label: "Boundaries"
+      description: 'Optional: "Must hold:" lines for what the change must not break or change, and "Not in this issue:" lines for what it leaves out.'
       placeholder: |
-        - Preserve environment-variable and file precedence.
-        - Keep the same defaults, accepted inputs and error messages for both callers.
+        Must hold:
+        - Environment-variable and file precedence stay the same.
+        - Both callers keep the same defaults, accepted inputs and error messages.
+
+        Not in this issue:
+        - A new configuration file format.
     validations:
       required: false
   - type: textarea
@@ -43,21 +47,10 @@ body:
     attributes:
       label: "Open questions"
       description: >-
-        Include a question only if its answer would change the Outcome, scope or a constraint,
-        or if it is a decision you want to be asked about.
+        Optional: include a question only if its answer would change the Outcome or the Boundaries.
         For example: "Must the shared loader remain usable without the CLI's dependencies?"
-        and "New module or an existing one? I have a view."
         Leaving this empty is normal.
       placeholder: |
         Must callers outside this repository keep using the existing import paths?
-    validations:
-      required: false
-  - type: textarea
-    id: references
-    attributes:
-      label: "References"
-      description: "Optional: links for context, never required reading. Use only sources readers can open (GitHub links, Knowledge documents, attachments), not local paths."
-      placeholder: |
-        Link to the two current implementations and the regression tests that capture their existing behavior.
     validations:
       required: false

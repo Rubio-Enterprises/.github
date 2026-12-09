@@ -8,7 +8,7 @@ body:
     attributes:
       value: |
         This form captures the Intent—what is asked and why—for new or improved behavior.
-        Decisions, scope and acceptance criteria are added later in Refinement.
+        Acceptance criteria are added later, in refinement.
         Filing does not mean approval; keep answers concise and leave out secrets.
   - type: textarea
     id: problem
@@ -29,13 +29,17 @@ body:
     validations:
       required: true
   - type: textarea
-    id: constraints
+    id: boundaries
     attributes:
-      label: "Constraints"
-      description: 'Optional: what must not change, and what limits apply to any solution? "None" is a valid answer.'
+      label: "Boundaries"
+      description: 'Optional: "Must hold:" lines for what the change must not break or change, and "Not in this issue:" lines for what it leaves out.'
       placeholder: |
-        - Preserve the current default output.
-        - Keep the existing inventory collection behavior.
+        Must hold:
+        - The default output stays a table.
+        - Inventory collection does not change.
+
+        Not in this issue:
+        - CSV output.
     validations:
       required: false
   - type: textarea
@@ -43,21 +47,10 @@ body:
     attributes:
       label: "Open questions"
       description: >-
-        Include a question only if its answer would change the Outcome, scope or a constraint,
-        or if it is a decision you want to be asked about.
+        Optional: include a question only if its answer would change the Outcome or the Boundaries.
         For example: "Should JSON output include nested records, or only summary fields?"
-        and "New output module or an existing one? I have a view."
         Leaving this empty is normal.
       placeholder: |
         Should empty inventory results still produce a JSON array?
-    validations:
-      required: false
-  - type: textarea
-    id: references
-    attributes:
-      label: "References"
-      description: "Optional: links for context, never required reading. Use only sources readers can open (GitHub links, Knowledge documents, attachments), not local paths."
-      placeholder: |
-        Link to the inventory consumer that currently parses the table, plus an example of the nested records it needs.
     validations:
       required: false
