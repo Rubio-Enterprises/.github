@@ -42,8 +42,16 @@ CLAUDE_CODE_DEP = "@anthropic-ai/claude-code"
 DEFAULT_SCHEDULE = ["at any time"]
 UNGROUPED_EXPRESSION = "$not($exists(groupName)) or groupName = null"
 WAITS_FOR_PERSON_EXPRESSION = "automerge = false"
-# The docker image groups take only ungrouped updates that merge by themselves
+# The docker image and pin groups take only ungrouped updates that merge by themselves
 UNGROUPED_AUTOMERGE_EXPRESSION = f"({UNGROUPED_EXPRESSION}) and automerge = true"
+# Renovate 45.1.0's own `pin` and `pinDigest` defaults (lib/config/options/index.ts). flatten.ts
+# (workers/repository/updates/flatten.ts) merges the update type's object between its two
+# passes of packageRules, so its Pin Dependencies group beat every guarded group rule.
+RENOVATE_UPDATE_TYPE_DEFAULTS: dict[str, dict[str, Any]] = {
+    "pin": {"groupName": "Pin Dependencies", "groupSlug": "pin-dependencies"},
+    "pinDigest": {"groupName": "Pin Dependencies", "groupSlug": "pin-dependencies"},
+}
+GROUP_IN_EXPRESSION = re.compile(r"^(?P<held>automerge = false and )?groupName in \[(?P<names>[^\]]*)\]$")
 # The marker .github-private's renovate-release-age.py adds to updates it aged
 RELEASE_AGE_MARKER = "<!-- renovate-release-age:"
 RELEASE_AGE_EXPRESSION = f"$count(prBodyNotes[$contains($, '{RELEASE_AGE_MARKER}')]) > 0"
@@ -172,6 +180,11 @@ def _rule_matches(
             # The central runner's global rules set prBodyNotes before any preset rule.
             notes = resolved.get("prBodyNotes") or []
             matches.append(any(RELEASE_AGE_MARKER in note for note in notes))
+        elif (group_in := GROUP_IN_EXPRESSION.match(expression)) is not None:
+            # A repository rule that takes updates out of the preset's groups
+            names = re.findall(r"'([^']*)'", group_in.group("names"))
+            held = group_in.group("held") is None or resolved.get("automerge") is False
+            matches.append(held and resolved.get("groupName") in names)
         else:
             raise AssertionError(f"unsupported test fixture JSONata: {expression}")
     if expressions and not any(matches):
@@ -200,7 +213,15 @@ def _resolve_dependency(
     dependency: dict[str, Any],
     initial: dict[str, Any] | None = None,
     inherited: list[dict[str, Any]] | None = None,
+    config: dict[str, Any] = CONFIG,
+    repository_rules: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    """Resolve one update the way flatten.ts does in Renovate 45.1.0.
+
+    A pass of every package rule, the update type's object (Renovate's default merged with
+    the preset's), then a second pass. ``repository_rules`` follow the preset's rules, as a
+    repository's own packageRules do.
+    """
     resolved: dict[str, Any] = {
         # Renovate's option defaults put groupName: null on every upgrade config.
         "groupName": None,
@@ -234,11 +255,23 @@ def _resolve_dependency(
         "schedule",
         "prPriority",
     }
-    for rule in [*(inherited or []), *CONFIG["packageRules"]]:
-        if _rule_matches(rule, dependency, resolved):
-            resolved.update(
-                {key: value for key, value in rule.items() if key in resolved_fields}
-            )
+    rules = [*(inherited or []), *config["packageRules"], *(repository_rules or [])]
+
+    def apply_rules() -> None:
+        for rule in rules:
+            if _rule_matches(rule, dependency, resolved):
+                resolved.update(
+                    {key: value for key, value in rule.items() if key in resolved_fields}
+                )
+
+    apply_rules()
+    update_type = dependency.get("updateType")
+    type_config = {
+        **RENOVATE_UPDATE_TYPE_DEFAULTS.get(update_type, {}),
+        **config.get(update_type, {}),
+    }
+    resolved.update({key: value for key, value in type_config.items() if key in resolved_fields})
+    apply_rules()
     return resolved
 
 
@@ -515,6 +548,12 @@ class RenovateConfigContractTests(unittest.TestCase):
                     self.assertEqual(resolved["groupSlug"], "python-runtime")
                     self.assertEqual(resolved["automerge"], automerge)
                     self.assertEqual(resolved["draftPR"], update == "major")
+            # Digest updates change no Python version: they merge with the other images
+            for update, slug in (("digest", "docker-stable-non-major"), ("pinDigest", "stable-dependency-pins")):
+                with self.subTest(image=name, update=update):
+                    resolved = _resolve_dependency({**dependency, "updateType": update})
+                    self.assertEqual(resolved["groupSlug"], slug)
+                    self.assertTrue(resolved["automerge"])
         # Other images, including other images named python, stay out of the Python group.
         # Docker Hub images keep the standing automerge and join the image group; images on
         # other registries are merged by a person on their own branches
@@ -735,7 +774,7 @@ class RenovateConfigContractTests(unittest.TestCase):
                 )
                 self.assertTrue(resolved.get("enabled", True))
                 self.assertTrue(resolved["pinDigests"])
-                self.assertIsNone(resolved["groupName"])
+                self.assertNotEqual(resolved["groupName"], "standards base and runner images")
                 self.assertEqual(resolved["schedule"], DEFAULT_SCHEDULE)
 
     def test_python_dev_tools_are_exact_pins_only_in_dev_groups(self) -> None:
@@ -1485,6 +1524,7 @@ class RenovateConfigContractTests(unittest.TestCase):
                 expected = (
                     UNGROUPED_AUTOMERGE_EXPRESSION
                     if rule.get("matchDatasources") == ["docker"]
+                    or rule["matchUpdateTypes"] == ["pin", "pinDigest"]
                     else UNGROUPED_EXPRESSION
                 )
                 self.assertEqual(rule["matchJsonata"], [expected])
@@ -1538,19 +1578,20 @@ class RenovateConfigContractTests(unittest.TestCase):
                 "updateType": "pin",
             },
         ]
-        existing_group = {
+        existing_group = [{
+            "matchPackageNames": ["@example/core", "example-core"],
             "groupName": "example monorepo",
             "groupSlug": "example-monorepo",
-        }
+        }]
         for dependency in fixtures:
             with self.subTest(manager=dependency["manager"]):
-                resolved = _resolve_dependency(dependency, existing_group)
+                resolved = _resolve_dependency(dependency, inherited=existing_group)
                 self.assertEqual(resolved["groupName"], "example monorepo")
                 self.assertEqual(resolved["groupSlug"], "example-monorepo")
                 self.assertTrue(resolved["automerge"])
 
         pre_one = dict(fixtures[0], currentVersion="v0.9.0")
-        resolved_pre_one = _resolve_dependency(pre_one, existing_group)
+        resolved_pre_one = _resolve_dependency(pre_one, inherited=existing_group)
         self.assertEqual(resolved_pre_one["groupName"], "example monorepo")
         self.assertTrue(resolved_pre_one["automerge"])
         self.assertFalse(resolved_pre_one["draftPR"])
@@ -2033,7 +2074,8 @@ class UndatedRegistryImageTests(unittest.TestCase):
                         self.assertEqual(resolved["minimumReleaseAge"], "7 days")
                         self.assertFalse(resolved["automerge"])
                         self.assertFalse(resolved["platformAutomerge"])
-                        self.assertNotIn("groupSlug", resolved)
+                        self.assertIsNone(resolved["groupName"])
+                        self.assertIsNone(resolved.get("groupSlug"))
                         self.assertFalse(resolved["draftPR"])
             with self.subTest(image=name, update="major"):
                 resolved = self._image(name, "major", "2.7.5")
@@ -2197,10 +2239,10 @@ class UndatedRegistryImageTests(unittest.TestCase):
             with self.subTest(image=name, update="digest"):
                 self.assertEqual(self._image(name, "digest", "latest")["minimumReleaseAge"], "7 days")
 
-    def test_python_image_digest_skips_the_wait_inside_its_group(self) -> None:
+    def test_python_image_digest_skips_the_wait_outside_the_runtime_group(self) -> None:
         resolved = self._image("python", "digest", "3.13-slim")
         self.assertIsNone(resolved["minimumReleaseAge"])
-        self.assertEqual(resolved["groupSlug"], "python-runtime")
+        self.assertEqual(resolved["groupSlug"], "docker-stable-non-major")
         self.assertTrue(resolved["automerge"])
 
     def test_third_party_hub_digests_skip_the_missing_date_and_need_a_person(self) -> None:
@@ -2263,9 +2305,10 @@ class UndatedRegistryImageTests(unittest.TestCase):
         self.assertEqual(len(automerge_rules), 2)
         self.assertGreater(index, max(automerge_rules))
         # Other registries, the release-age re-arm, the Docker Hub digest pair, the official
-        # digest age exemption, the release-age digest re-arm, the two docker image groups, the
-        # Update column, the native auto-merge canary, the person-merge priority, the held rule.
-        self.assertEqual(index, len(rules) - 12)
+        # digest age exemption, the release-age digest re-arm, the two pin groups, the two
+        # docker image groups, the Update column, the native auto-merge canary, the
+        # person-merge priority, the held rule.
+        self.assertEqual(index, len(rules) - 14)
         self.assertEqual(rules[index + 1]["matchJsonata"], [RELEASE_AGE_EXPRESSION])
         self.assertEqual(rules[index + 5]["matchJsonata"], [RELEASE_AGE_EXPRESSION])
         hub, official, no_wait = rules[index + 2], rules[index + 3], rules[index + 4]
@@ -2509,8 +2552,10 @@ class DockerImageGroupTests(unittest.TestCase):
                 self.assertFalse(resolved["automerge"])
                 self.assertEqual(resolved["groupSlug"], "python-runtime")
                 self.assertEqual(resolved["prPriority"], -1)
-        # Its digest also keeps the narrower group rather than joining the image group
-        self.assertEqual(self._image("python", "digest", "3.13-slim")["groupSlug"], "python-runtime")
+        # Its digest changes no Python version, so it joins the image group instead
+        self.assertEqual(
+            self._image("python", "digest", "3.13-slim")["groupSlug"], "docker-stable-non-major"
+        )
 
     def test_majors_stay_held_drafts_outside_the_groups(self) -> None:
         for image, version, initial in (
@@ -2544,6 +2589,7 @@ class DockerImageGroupTests(unittest.TestCase):
         groups = [
             i for i, rule in enumerate(rules)
             if rule.get("matchJsonata") == [UNGROUPED_AUTOMERGE_EXPRESSION]
+            and rule.get("matchDatasources") == ["docker"]
         ]
         self.assertEqual([rules[i]["groupName"] for i in groups], [self.STABLE[0], self.PRE_ONE[0]])
         self.assertEqual(groups[1], groups[0] + 1)
@@ -2587,6 +2633,289 @@ class DockerImageGroupTests(unittest.TestCase):
         group = _rule_with_group(self.STABLE[0])
         held = {**resolved, "automerge": False, "groupName": None}
         self.assertFalse(_rule_matches(group, dependency, held))
+
+
+class PinGroupTests(unittest.TestCase):
+    """Pin and pinDigest updates that merge by themselves share a stable or a pre-1.0 branch.
+
+    Renovate 45.1.0 merges its own `pin` and `pinDigest` defaults, which name Pin Dependencies,
+    between its two passes of packageRules (workers/repository/updates/flatten.ts). Until the
+    preset cleared that default group, every pin shared one branch and one held member held it
+    (opentabs#13, karakeep#666, scopeweaver#23).
+    """
+
+    STABLE = ("stable dependency pins", "stable-dependency-pins")
+    PRE_ONE = ("pre-1.0 dependency pins", "pre-1-0-dependency-pins")
+    AGED_DIGEST = {"prBodyNotes": [RELEASE_AGE_DIGEST_NOTE]}
+
+    @staticmethod
+    def _npm_pin(name: str, version: str) -> dict[str, str]:
+        return {
+            "manager": "npm", "datasource": "npm", "depName": name, "packageName": name,
+            "fileName": "package.json", "depType": "devDependencies",
+            "currentVersion": version, "updateType": "pin",
+        }
+
+    @staticmethod
+    def _image_pin(name: str, version: str) -> dict[str, str]:
+        return {
+            "manager": "docker-compose", "datasource": "docker", "depName": name,
+            "packageName": name, "fileName": "compose.yaml", "currentVersion": version,
+            "updateType": "pinDigest",
+        }
+
+    def test_renovate_pin_dependencies_group_is_cleared(self) -> None:
+        self.assertEqual(CONFIG["pin"], {"groupName": None, "groupSlug": None})
+        self.assertEqual(CONFIG["pinDigest"], {"groupName": None, "groupSlug": None})
+        # Without the two objects Renovate's group wins over every guarded pin rule
+        without = {key: value for key, value in CONFIG.items() if key not in ("pin", "pinDigest")}
+        for dependency in (
+            self._npm_pin("@babel/core", "7.29.7"),
+            self._npm_pin("esbuild", "0.28.1"),
+            self._image_pin("golang", "1.26-alpine"),
+            self._image_pin("ollama/ollama", "latest"),
+        ):
+            with self.subTest(dependency["depName"]):
+                self.assertEqual(
+                    _resolve_dependency(dependency, config=without)["groupName"], "Pin Dependencies"
+                )
+                self.assertNotEqual(_resolve_dependency(dependency)["groupName"], "Pin Dependencies")
+
+    def test_pins_that_merge_by_themselves_share_a_branch(self) -> None:
+        cases = {
+            "stable npm pin": (self._npm_pin("@babel/core", "7.29.7"), None, self.STABLE),
+            "pre-1.0 npm pin": (self._npm_pin("esbuild", "0.28.1"), None, self.PRE_ONE),
+            "v-prefixed pre-1.0 pin": (self._npm_pin("example", "v0.3.1"), None, self.PRE_ONE),
+            "stable pep621 pin": (
+                {**self._npm_pin("pytest", "9.2.0"), "manager": "pep621", "datasource": "pypi",
+                 "fileName": "pyproject.toml", "depType": "dependency-groups"}, None, self.STABLE,
+            ),
+            "Docker Official Image pinDigest": (self._image_pin("golang", "1.26-alpine"), None, self.STABLE),
+            "first-party image pinDigest": (
+                self._image_pin("ghcr.io/rubio-enterprises/karakeep", "1.4.0"), None, self.STABLE,
+            ),
+            "aged third-party pinDigest": (
+                self._image_pin("getmeili/meilisearch", "v1.20"), self.AGED_DIGEST, self.STABLE,
+            ),
+            "aged pre-1.0 pinDigest on another registry": (
+                self._image_pin("ghcr.io/0xerr0r/blocky", "0.36.0"), self.AGED_DIGEST, self.PRE_ONE,
+            ),
+        }
+        for name, (dependency, initial, group) in cases.items():
+            with self.subTest(name):
+                resolved = _resolve_dependency(dependency, initial)
+                self.assertEqual((resolved["groupName"], resolved["groupSlug"]), group)
+                self.assertTrue(resolved["automerge"])
+                self.assertFalse(resolved["platformAutomerge"])
+                self.assertFalse(resolved["draftPR"])
+                self.assertEqual(resolved["prPriority"], 0)
+
+    def test_pins_that_wait_for_a_person_keep_their_own_branch(self) -> None:
+        # The held members of opentabs#13, karakeep#666 and scopeweaver#23
+        for image, version in (
+            ("dockurr/windows", "latest"), ("getmeili/meilisearch", "v1.20"),
+            ("ghcr.io/copilotkit/aimock", "latest"), ("zenika/alpine-chrome", "124"),
+            ("ollama/ollama", "latest"),
+        ):
+            with self.subTest(image):
+                resolved = _resolve_dependency(self._image_pin(image, version))
+                self.assertFalse(resolved["automerge"])
+                self.assertIsNone(resolved["groupName"])
+                self.assertIsNone(resolved["groupSlug"])
+                self.assertEqual(resolved["prPriority"], -1)
+        # A pin the rules above leave to a person cannot join either group
+        held = {"groupName": None, "automerge": False}
+        for group in (self.STABLE, self.PRE_ONE):
+            with self.subTest(group=group[0]):
+                rule = _rule_with_group(group[0])
+                for dependency in (self._npm_pin("example", "1.2.3"), self._npm_pin("example", "0.2.3")):
+                    self.assertFalse(_rule_matches(rule, dependency, held))
+
+    def test_narrower_groups_keep_their_pins(self) -> None:
+        cases = {
+            "github-actions": {
+                "manager": "github-actions", "datasource": "github-tags",
+                "depName": "actions/checkout", "packageName": "actions/checkout",
+                "fileName": ".github/workflows/test.yml", "currentVersion": "v4.2.0",
+                "updateType": "pinDigest",
+            },
+            "tool runtime dependencies": {
+                "manager": "pep621", "datasource": "pypi", "depName": "rubio-cli-kit",
+                "packageName": "rubio-cli-kit", "fileName": "pyproject.toml",
+                "currentVersion": "1.4.0", "updateType": "pin",
+            },
+            "first-party tool pins": {
+                "manager": "custom.regex", "datasource": "github-tags",
+                "depName": "org-ops", "packageName": "Rubio-Enterprises/org-ops",
+                "fileName": "home/.chezmoidata/uv-tools.toml", "currentVersion": "v1.2.3",
+                "updateType": "pinDigest",
+            },
+            "standards base and runner images": {
+                "manager": "dockerfile", "datasource": "docker",
+                "depName": "ghcr.io/rubio-enterprises/base",
+                "packageName": "ghcr.io/rubio-enterprises/base", "fileName": "Dockerfile",
+                "currentValue": "main", "currentVersion": "main", "updateType": "pinDigest",
+            },
+            "earendil-works packages": self._npm_pin("@earendil-works/pi-ai", "0.99.2"),
+        }
+        for group, dependency in cases.items():
+            with self.subTest(group):
+                self.assertEqual(_resolve_dependency(dependency)["groupName"], group)
+
+    def test_pin_groups_sit_after_every_automerge_rule_and_before_the_image_groups(self) -> None:
+        rules = CONFIG["packageRules"]
+        stable = rules.index(_rule_with_group(self.STABLE[0]))
+        self.assertIs(rules[stable + 1], _rule_with_group(self.PRE_ONE[0]))
+        self.assertIs(rules[stable + 2], _rule_with_group(DockerImageGroupTests.STABLE[0]))
+        for index, (current, (name, slug), topic) in enumerate((
+            ("!/^v?0/", self.STABLE, "stable dependencies"),
+            ("/^v?0/", self.PRE_ONE, "pre-1.0 dependencies"),
+        )):
+            with self.subTest(group=name):
+                self.assertEqual(
+                    {key: value for key, value in rules[stable + index].items() if key != "description"},
+                    {
+                        "matchUpdateTypes": ["pin", "pinDigest"],
+                        "matchCurrentVersion": current,
+                        "matchJsonata": [UNGROUPED_AUTOMERGE_EXPRESSION],
+                        "groupName": name,
+                        "groupSlug": slug,
+                        # Renovate's pin default titles every pin group "pin dependencies"
+                        "group": {"commitMessageTopic": topic},
+                    },
+                )
+        # Only the held rule, which no pin reaches, sets automerge after them
+        for index, rule in enumerate(rules[stable:], stable):
+            if "automerge" in rule:
+                with self.subTest(rule=index):
+                    self.assertEqual(rule["matchUpdateTypes"], ["major"])
+
+
+class PythonRuntimeGroupTests(unittest.TestCase):
+    """The python runtime group couples Python versions; digests merge with the other images."""
+
+    # mac-dev-playbook holds its Sandbox Image Dockerfiles for a person and clears the image
+    # groups for what it holds (mac-dev-playbook#2197)
+    REPOSITORY_RULES = [
+        {"matchFileNames": ["docker/opensandbox-mcp/Dockerfile"], "automerge": False},
+        {
+            "matchDatasources": ["docker"],
+            "matchJsonata": [
+                "automerge = false and groupName in "
+                "['stable non-major docker images', 'pre-1.0 docker images']"
+            ],
+            "groupName": None, "groupSlug": None,
+        },
+    ]
+
+    @staticmethod
+    def _python(update: str, version: str, file_name: str = "cue/mac/images_catalog.cue") -> dict[str, str]:
+        return {
+            "manager": "custom.regex", "datasource": "docker", "depName": "python",
+            "packageName": "python", "fileName": file_name, "currentVersion": version,
+            "updateType": update,
+        }
+
+    def test_a_held_python_digest_no_longer_holds_the_runtime_group(self) -> None:
+        held = self._python("digest", "3.13-slim", "docker/opensandbox-mcp/Dockerfile")
+        resolved = _resolve_dependency(held, repository_rules=self.REPOSITORY_RULES)
+        self.assertFalse(resolved["automerge"])
+        self.assertIsNone(resolved["groupName"])
+        other = _resolve_dependency(
+            self._python("digest", "3.15.2-alpine"), repository_rules=self.REPOSITORY_RULES
+        )
+        self.assertEqual(other["groupSlug"], "docker-stable-non-major")
+        self.assertTrue(other["automerge"])
+        # Version updates keep their group and their automerge
+        for dependency in (
+            self._python("patch", "3.15.2-alpine"),
+            {"manager": "mise", "datasource": "github-tags", "depName": "python",
+             "packageName": "python/cpython", "fileName": "image/mise.toml",
+             "currentVersion": "3.15.2", "updateType": "patch"},
+        ):
+            with self.subTest(dependency["manager"]):
+                resolved = _resolve_dependency(dependency, repository_rules=self.REPOSITORY_RULES)
+                self.assertEqual(resolved["groupSlug"], "python-runtime")
+                self.assertTrue(resolved["automerge"])
+
+    def test_the_runtime_group_took_the_held_digest_before(self) -> None:
+        rule = next(
+            rule for rule in CONFIG["packageRules"]
+            if rule.get("groupName") == "python runtime" and rule.get("matchDatasources") == ["docker"]
+        )
+        self.assertEqual(rule["matchUpdateTypes"], ["major", "minor", "patch"])
+        before = json.loads(json.dumps(CONFIG))
+        for old in before["packageRules"]:
+            if old == rule:
+                del old["matchUpdateTypes"]
+        held = self._python("digest", "3.13-slim", "docker/opensandbox-mcp/Dockerfile")
+        resolved = _resolve_dependency(held, config=before, repository_rules=self.REPOSITORY_RULES)
+        self.assertEqual(resolved["groupSlug"], "python-runtime")
+        self.assertFalse(resolved["automerge"])
+
+
+class RepositoryGroupExitTests(unittest.TestCase):
+    """README.md documents the rule that takes one failing image out of the preset's groups."""
+
+    @staticmethod
+    def _documented_rule() -> dict[str, Any]:
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        rules = [
+            json.loads(block) for block in re.findall(r"```json\n(.*?)\n```", readme, re.S)
+            if '"groupName": null' in block
+        ]
+        if len(rules) != 1:
+            raise AssertionError(f"expected one documented group exit rule, found {len(rules)}")
+        return rules[0]
+
+    @staticmethod
+    def _image(name: str, update: str, version: str) -> dict[str, str]:
+        return {
+            "manager": "docker-compose", "datasource": "docker", "depName": name,
+            "packageName": name, "fileName": "compose.yaml", "currentVersion": version,
+            "updateType": update,
+        }
+
+    def test_rule_names_every_group_an_image_update_can_join(self) -> None:
+        rule = self._documented_rule()
+        self.assertEqual(rule["matchDatasources"], ["docker"])
+        self.assertEqual(len(rule["matchPackageNames"]), 1)
+        self.assertIsNone(rule["groupName"])
+        self.assertIsNone(rule["groupSlug"])
+        self.assertEqual(len(rule["matchJsonata"]), 1)
+        match = GROUP_IN_EXPRESSION.match(rule["matchJsonata"][0])
+        self.assertIsNotNone(match)
+        self.assertIsNone(match.group("held"))
+        self.assertEqual(
+            set(re.findall(r"'([^']*)'", match.group("names"))),
+            {
+                rule["groupName"] for rule in CONFIG["packageRules"]
+                if rule.get("matchJsonata") == [UNGROUPED_AUTOMERGE_EXPRESSION]
+            },
+        )
+
+    def test_rule_takes_only_the_named_image_out(self) -> None:
+        rule = self._documented_rule()
+        image = rule["matchPackageNames"][0]
+        # A third-party digest merges by itself once the central runner aged it
+        aged = {"prBodyNotes": [RELEASE_AGE_DIGEST_NOTE]}
+        for update, version in (("patch", "9.1.2-alpine"), ("digest", "9.1-alpine"), ("pinDigest", "9.1-alpine")):
+            with self.subTest(update=update):
+                grouped = _resolve_dependency(self._image(image, update, version), aged)
+                self.assertIsNotNone(grouped["groupName"])
+                resolved = _resolve_dependency(
+                    self._image(image, update, version), aged, repository_rules=[rule]
+                )
+                self.assertIsNone(resolved["groupName"])
+                self.assertIsNone(resolved["groupSlug"])
+                # It keeps its own posture on its own branch
+                self.assertTrue(resolved["automerge"])
+        # Other images stay grouped, and a narrower group keeps its member
+        other = _resolve_dependency(self._image("postgres", "patch", "16.15-alpine"), repository_rules=[rule])
+        self.assertEqual(other["groupSlug"], "docker-stable-non-major")
+        python = {**rule, "matchPackageNames": ["python"]}
+        runtime = _resolve_dependency(self._image("python", "patch", "3.15.2-alpine"), repository_rules=[python])
+        self.assertEqual(runtime["groupSlug"], "python-runtime")
 
 
 class MiseOwnedToolTests(unittest.TestCase):

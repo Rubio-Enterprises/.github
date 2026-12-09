@@ -1,0 +1,269 @@
+from __future__ import annotations
+
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import threading
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+
+from test_test_gate import ROOT, WORKFLOW
+
+SCRIPT = ROOT / 'scripts/test-gate-image.py'
+HEAD = 'a' * 40
+PR = 'on:\n  pull_request:\n  workflow_call:\n'
+FILTERED = 'on:\n  push:\n    branches: [main]\n  pull_request:\n    paths:\n      - docker/**\n'
+
+
+def run(number, status='completed', conclusion='success', head=HEAD):
+    return {'id': 1000 + number, 'run_number': number, 'status': status, 'conclusion': conclusion,
+            'head_sha': head, 'html_url': f'https://github.com/o/r/actions/runs/{1000 + number}'}
+
+
+class Api:
+    """The two Actions endpoints the wait reads. Each runs reply is used once; the last repeats."""
+
+    def __init__(self, replies, state='active', status=200):
+        self.replies, self.state, self.status, self.requests = list(replies), state, status, []
+
+    def __enter__(self):
+        api = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                url = urlsplit(self.path)
+                api.requests.append((url.path, parse_qs(url.query), self.headers['Authorization']))
+                if api.status != 200:
+                    body = {'message': 'Resource not accessible by integration'}
+                    code = api.status
+                elif url.path.endswith('/runs'):
+                    reply = api.replies.pop(0) if len(api.replies) > 1 else api.replies[0]
+                    code, body = (404, {}) if reply is None else (200, {'workflow_runs': reply})
+                else:
+                    code, body = 200, {'state': api.state}
+                data = json.dumps(body).encode()
+                self.send_response(code)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        return self
+
+    def __exit__(self, *args):
+        self.server.shutdown()
+
+    @property
+    def url(self):
+        return f'http://127.0.0.1:{self.server.server_port}'
+
+
+def repository(root, workflow=PR, policy=None, name='image.yml'):
+    if workflow is not None:
+        path = root / '.github/workflows' / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(workflow)
+    if policy is not None:
+        (root / '.github').mkdir(exist_ok=True)
+        (root / '.github/standards.toml').write_text(policy)
+
+
+def wait(root, api=None, minutes='5', grace='0'):
+    env = {**os.environ, 'GH_TOKEN': 'token', 'HEAD_SHA': HEAD, 'GITHUB_REPOSITORY': 'o/r',
+           'GITHUB_API_URL': api.url if api else 'http://127.0.0.1:9', 'IMAGE_WAIT_MINUTES': minutes,
+           'IMAGE_POLL_SECONDS': '0', 'IMAGE_START_GRACE_SECONDS': grace}
+    return subprocess.run([sys.executable, str(SCRIPT)], cwd=root, env=env, capture_output=True, text=True, timeout=60)
+
+
+def test_a_repository_without_an_image_workflow_passes_without_asking_the_api(tmp_path):
+    repository(tmp_path, workflow=None)
+    result = wait(tmp_path)
+    assert result.returncode == 0, result.stdout
+    assert 'no App Image pipeline to wait for' in result.stdout
+
+
+def test_an_app_image_opt_out_passes_without_asking_the_api(tmp_path):
+    repository(tmp_path, policy='[app-image]\noff = "publishes development environments only"\n')
+    result = wait(tmp_path)
+    assert result.returncode == 0, result.stdout
+    assert '::notice::App Image opted out' in result.stdout
+
+
+@pytest.mark.parametrize('policy', ['app-image = 1\n', '[app-image]\noff = ""\n', '[app-image]\noff = true\n', '[app-image\n'])
+def test_an_invalid_policy_fails_closed(tmp_path, policy):
+    repository(tmp_path, policy=policy)
+    result = wait(tmp_path)
+    assert result.returncode == 1
+    assert '::error::invalid .github/standards.toml' in result.stdout
+
+
+def test_an_image_workflow_without_a_pull_request_trigger_fails_with_the_fix(tmp_path):
+    repository(tmp_path, workflow='on:\n  push:\n    tags: ["v*"]\n  workflow_call:\n')
+    result = wait(tmp_path)
+    assert result.returncode == 1
+    assert 'does not run on pull_request' in result.stdout
+    assert '[app-image] off' in result.stdout
+
+
+@pytest.mark.parametrize('name', ['image.yml', 'image.yaml'])
+def test_waits_for_the_newest_run_of_the_head_until_it_succeeds(tmp_path, name):
+    repository(tmp_path, name=name)
+    replies = [[], [run(7, 'queued', None)], [run(7, 'in_progress', None), run(3, conclusion='failure')],
+               [run(7), run(3, conclusion='failure'), run(9, conclusion='failure', head='b' * 40)]]
+    with Api(replies) as api:
+        result = wait(tmp_path, api, grace='60')
+    assert result.returncode == 0, result.stdout
+    assert 'image.yml run #7 (https://github.com/o/r/actions/runs/1007) concluded success' in result.stdout
+    assert result.stdout.count('is in_progress') == 1
+    path, query, token = api.requests[0]
+    assert path == f'/repos/o/r/actions/workflows/{name}/runs'
+    assert query == {'head_sha': [HEAD], 'event': ['pull_request'], 'per_page': ['100']}
+    assert token == 'Bearer token'
+
+
+@pytest.mark.parametrize('conclusion', ['failure', 'cancelled', 'timed_out', 'action_required', 'startup_failure'])
+def test_a_failed_run_fails_and_names_it(tmp_path, conclusion):
+    repository(tmp_path)
+    with Api([[run(4, conclusion=conclusion)]]) as api:
+        result = wait(tmp_path, api)
+    assert result.returncode == 1
+    assert (f'::error::The App Image pipeline failed: image.yml run #4 '
+            f'(https://github.com/o/r/actions/runs/1004) concluded {conclusion}') in result.stdout
+
+
+@pytest.mark.parametrize('conclusion', ['neutral', 'skipped'])
+def test_a_run_that_skipped_its_jobs_passes(tmp_path, conclusion):
+    repository(tmp_path)
+    with Api([[run(4, conclusion=conclusion)]]) as api:
+        result = wait(tmp_path, api)
+    assert result.returncode == 0, result.stdout
+
+
+def test_a_run_still_going_at_the_deadline_fails_and_names_it(tmp_path):
+    repository(tmp_path)
+    with Api([[run(5, 'in_progress', None)]]) as api:
+        result = wait(tmp_path, api, minutes='0')
+    assert result.returncode == 1
+    assert 'image.yml run #5 (https://github.com/o/r/actions/runs/1005) was still in_progress after 0 minutes' in result.stdout
+
+
+@pytest.mark.parametrize('reply', [[], None])
+def test_no_run_behind_a_filtered_trigger_passes(tmp_path, reply):
+    repository(tmp_path, workflow=FILTERED)
+    with Api([reply]) as api:
+        result = wait(tmp_path, api)
+    assert result.returncode == 0, result.stdout
+    assert '::notice::image.yml did not start for this pull request' in result.stdout
+    assert 'filtered by paths' in result.stdout
+
+
+def test_no_run_waits_out_the_grace_period_before_deciding(tmp_path):
+    repository(tmp_path, workflow=FILTERED)
+    with Api([[], [], [run(2)]]) as api:
+        result = wait(tmp_path, api, grace='30')
+    assert result.returncode == 0, result.stdout
+    assert 'concluded success' in result.stdout
+
+
+def test_no_run_behind_an_unfiltered_trigger_fails(tmp_path):
+    repository(tmp_path)
+    with Api([[]]) as api:
+        result = wait(tmp_path, api)
+    assert result.returncode == 1
+    assert 'GitHub created no run for' in result.stdout
+
+
+@pytest.mark.parametrize('state', ['disabled_manually', 'disabled_inactivity'])
+def test_a_disabled_image_workflow_fails(tmp_path, state):
+    repository(tmp_path, workflow=FILTERED)
+    with Api([[]], state=state) as api:
+        result = wait(tmp_path, api)
+    assert result.returncode == 1
+    assert f'image.yml is {state}' in result.stdout
+
+
+def test_an_unreadable_trigger_still_gates_on_a_run(tmp_path):
+    repository(tmp_path, workflow='name: image\njobs: {}\n')
+    with Api([[run(1, conclusion='failure')]]) as api:
+        result = wait(tmp_path, api)
+    assert result.returncode == 1
+    assert '::warning::Could not read the triggers' in result.stdout
+    assert 'concluded failure' in result.stdout
+
+
+@pytest.mark.parametrize('status', [401, 403])
+def test_a_missing_actions_grant_fails_clearly(tmp_path, status):
+    repository(tmp_path)
+    with Api([[]], status=status) as api:
+        result = wait(tmp_path, api)
+    assert result.returncode == 1
+    assert 'needs actions: read' in result.stdout
+
+
+def test_an_unreachable_api_fails_after_ten_attempts(tmp_path):
+    repository(tmp_path)
+    result = wait(tmp_path, minutes='5', grace='60')
+    assert result.returncode == 1
+    assert result.stdout.count('::warning::Reading the image.yml runs failed') == 9
+    assert 'could not read the image.yml runs' in result.stdout
+
+
+@pytest.mark.parametrize(('text', 'expected'), [
+    ('on: pull_request', []),
+    ('on: [push, "pull_request"]', []),
+    ('on: [push, workflow_call]', None),
+    ('on: {pull_request: {paths: [a], types: [opened]}, push: {branches: [main]}}', ['paths', 'types']),
+    ('on: {push: null, pull_request: null}', []),
+    ('on:\n  - push\n  - pull_request\n', []),
+    ('"on":\n  pull_request:\n  push:\n    tags: ["v*"]\n', []),
+    ("'on':\n  pull_request:\n    branches-ignore: [x]  # comment\n  push:\n", ['branches-ignore']),
+    ('"on":\n  pull_request: {types: [opened], branches: [main]}\n', ['branches', 'types']),
+    ('name: x\n# on: pull_request\non:\n  workflow_call:\n', None),
+    ('on:\n  push:\n    paths: [a]\n  pull_request:\n    paths-ignore:\n      - "*.md"\n', ['paths-ignore']),
+    ('on:\n  pull_request:\n    paths:\n      - docker/**\n      - "pull_request: x"\njobs:\n  a:\n    if: x\n', ['paths']),
+])
+def test_reads_the_pull_request_trigger_and_its_filters(text, expected):
+    namespace = {'__name__': 'gate_image'}
+    exec(compile(SCRIPT.read_text(), str(SCRIPT), 'exec'), namespace)
+    assert namespace['pull_request_filters'](text) == expected
+
+
+def test_the_image_job_waits_after_the_legs_with_read_only_actions_access():
+    job = WORKFLOW['jobs']['image']
+    assert job['name'] == 'image'
+    assert job['needs'] == ['test-gate-linux', 'test-gate-macos']
+    condition = job['if']
+    for part in ('!cancelled()', '!failure()', "github.repository != 'Rubio-Enterprises/.github'",
+                 "inputs.qualification-repository == ''", "github.event_name == 'pull_request'"):
+        assert part in condition
+    assert job['permissions'] == {'actions': 'read', 'contents': 'read'}
+    assert job['runs-on'] == "${{ fromJSON(vars.RUNNERS || '{}').small || fromJSON('[\"ubuntu-slim\"]') }}"
+    checkout, central, wait_step = job['steps']
+    assert checkout['with']['persist-credentials'] is False
+    assert checkout['with']['sparse-checkout'].split() == [
+        '.github/workflows/image.yml', '.github/workflows/image.yaml', '.github/standards.toml']
+    assert central['with']['repository'] == 'Rubio-Enterprises/.github'
+    assert central['with']['ref'] == "${{ inputs.qualification-central-ref || 'main' }}"
+    assert central['with']['sparse-checkout'] == 'scripts/test-gate-image.py'
+    assert central['with']['persist-credentials'] is False
+    assert wait_step['run'] == 'python3 .cache/central-test-gate/scripts/test-gate-image.py'
+    assert wait_step['env']['HEAD_SHA'] == '${{ github.event.pull_request.head.sha }}'
+    # The job outlives the wait, so the script reports a run still going before the job is killed
+    assert 0 < job['timeout-minutes'] - wait_step['env']['IMAGE_WAIT_MINUTES'] <= 15
+    assert 'IMAGE_POLL_SECONDS' not in wait_step['env']
+
+
+def test_only_the_image_job_reads_actions():
+    for name, job in WORKFLOW['jobs'].items():
+        if name != 'image':
+            assert 'actions' not in job.get('permissions', {}), name
+    assert WORKFLOW['permissions'] == {'contents': 'read', 'packages': 'read'}

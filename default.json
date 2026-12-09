@@ -34,6 +34,14 @@
   "copier": {
     "enabled": false
   },
+  "pin": {
+    "groupName": null,
+    "groupSlug": null
+  },
+  "pinDigest": {
+    "groupName": null,
+    "groupSlug": null
+  },
   "packageRules": [
     {
       "description": "Every update waits the org's seven days unless a later rule here says otherwise. `config:best-practices` extends Renovate's `security:minimumReleaseAgeNpm`, whose package rules set `minimumReleaseAge` to 3 days for the npm datasource and to null for npm `bump`, `lockfileUpdate`, `rollback`, `replacement`, `pin` and `lockFileMaintenance` updates. Package rules beat the top-level setting, so npm updates were offered and merged after 3 days instead of 7, and a `bump` (every caret-range update under rangeStrategy bump) passed `renovate/stability-days` with no age at all. Renovate merges a preset's own rules after the rules of the presets it extends, so this rule overrides every inherited one: keep it first, before the pin, lock file maintenance and first-party rules below, which deliberately shorten the wait. A `bump` or `lockfileUpdate` carries its release timestamp, so it now waits too; an npm `replacement` or `rollback` has none and now waits for a person, as on every other datasource.",
@@ -187,22 +195,6 @@
       "matchJsonata": ["$not($exists(groupName)) or groupName = null"],
       "groupName": "pre-1.0 cargo dependencies",
       "groupSlug": "cargo-pre-1-0"
-    },
-    {
-      "description": "Ungrouped stable dependency pin updates share a safe automerge branch without being blocked by a pre-1.0 pin. The JSONata guard preserves earlier narrower groups, and later package-specific grouping rules remain authoritative.",
-      "matchUpdateTypes": ["pin"],
-      "matchCurrentVersion": "!/^v?0/",
-      "matchJsonata": ["$not($exists(groupName)) or groupName = null"],
-      "groupName": "stable dependency pins",
-      "groupSlug": "stable-dependency-pins"
-    },
-    {
-      "description": "Keep ungrouped pre-1.0 dependency pins on a branch distinct from stable pins. They inherit the pre-1.0 automerge rule. The JSONata guard preserves earlier narrower groups, and later package-specific grouping rules remain authoritative.",
-      "matchUpdateTypes": ["pin"],
-      "matchCurrentVersion": "/^v?0/",
-      "matchJsonata": ["$not($exists(groupName)) or groupName = null"],
-      "groupName": "pre-1.0 dependency pins",
-      "groupSlug": "pre-1-0-dependency-pins"
     },
     {
       "matchManagers": ["github-actions"],
@@ -391,9 +383,10 @@
       "platformAutomerge": false
     },
     {
-      "description": "Group Docker Hub `python` base image updates with the repository's mise Python pin and ENV UV_PYTHON. The next rule holds language feature versions for review. Grouping does not freeze the branch: a member still inside its seven-day age is left out, and the others go ahead.",
+      "description": "Group Docker Hub `python` base image version updates with the repository's mise Python pin and ENV UV_PYTHON. The next rule holds language feature versions for review. Grouping does not freeze the branch: a member still inside its seven-day age is left out, and the others go ahead. Digest and pinDigest updates change no Python version, so they stay out of the group and join the docker image or pin groups below when they merge by themselves. A held one used to hold the whole runtime group: mac-dev-playbook#1951 carried the `python:3.13-slim` digest of a Sandbox Image Dockerfile that the repository leaves to a person.",
       "matchDatasources": ["docker"],
       "matchPackageNames": ["python", "docker.io/python", "docker.io/library/python"],
+      "matchUpdateTypes": ["major", "minor", "patch"],
       "groupName": "python runtime",
       "groupSlug": "python-runtime"
     },
@@ -455,14 +448,36 @@
       "minimumReleaseAge": null
     },
     {
-      "description": "A digest or pinDigest update of an image the rules above leave to a person merges by itself when the central Renovate runner has aged its digest (owner's decision of 2026-12-07). Renovate dates no digest on a registry other than Docker Hub, and a Docker Hub digest only by its tag, so a rebuild pushed under the same tag arrives undated. The runner records when it first sees each current tag of these images on each digest, keeping only the digest the tag points to now, and adds the `<!-- renovate-release-age:` marker to the pull request body notes of a digest or pinDigest update whose tag and new digest it first saw at least seven days ago (.github-private `.github/scripts/renovate-release-age.py`). It tracks images on other registries and Docker Hub images that are not Docker Official Images, the images of the undated rule and the Docker Hub digest rule above, but not first-party ghcr.io/rubio-enterprises images. Without the marker, as for a digest pushed since the runner last looked, a per-architecture digest or any run outside the central runner, those rules still leave the update to a person. platformAutomerge stays off from those rules. Keep this rule after the Docker Hub digest rules and before the docker image group rules, which group only updates that merge by themselves, and the prPriority and held rules.",
+      "description": "A digest or pinDigest update of an image the rules above leave to a person merges by itself when the central Renovate runner has aged its digest (owner's decision of 2026-12-07). Renovate dates no digest on a registry other than Docker Hub, and a Docker Hub digest only by its tag, so a rebuild pushed under the same tag arrives undated. The runner records when it first sees each current tag of these images on each digest, keeping only the digest the tag points to now, and adds the `<!-- renovate-release-age:` marker to the pull request body notes of a digest or pinDigest update whose tag and new digest it first saw at least seven days ago (.github-private `.github/scripts/renovate-release-age.py`). It tracks images on other registries and Docker Hub images that are not Docker Official Images, the images of the undated rule and the Docker Hub digest rule above, but not first-party ghcr.io/rubio-enterprises images. Without the marker, as for a digest pushed since the runner last looked, a per-architecture digest or any run outside the central runner, those rules still leave the update to a person. platformAutomerge stays off from those rules. Keep this rule after the Docker Hub digest rules and before the pin and docker image group rules, which group only updates that merge by themselves, and the prPriority and held rules.",
       "matchDatasources": ["docker"],
       "matchUpdateTypes": ["digest", "pinDigest"],
       "matchJsonata": ["$count(prBodyNotes[$contains($, '<!-- renovate-release-age:')]) > 0"],
       "automerge": true
     },
     {
-      "description": "Ungrouped stable docker image minor, patch and digest updates share one rolling PR per repository, as stable npm and Cargo updates do. A repository gets five open pull requests, Renovate runs every six hours and restarts a repository's job only once after it automerges a branch, so on 2026-12-07 mac-dev-playbook's Dependency Dashboard (#71) listed 17 image minor and patch updates that would merge by themselves waiting for a slot. Only updates that merge by themselves join: Renovate automerges a branch only when every upgrade in it has automerge on, so one held image would hold every other one. The JSONata reads the automerge value the rules above left, so keep this rule and the next after every rule that turns image automerge off or back on (other registries, the release-age re-arm, Docker Hub digests, Python minors) and before the prPriority and held rules; majors never match. A repository's own rules apply after this preset, so a repository that turns automerge off for an image also clears this group, as the last of its own packageRules (mac-dev-playbook does). pinDigest updates are left out because they never arrive: Renovate merges its own `pinDigest` defaults, which name the Pin Dependencies group, between two passes of these rules. The current-version guard keeps pre-1.0 images out, and the group guard keeps earlier narrower groups (python runtime, standards base and runner images).",
+      "description": "Ungrouped stable pin and pinDigest updates that merge by themselves share one rolling PR per repository. Renovate's own `pin` and `pinDigest` defaults name a Pin Dependencies group between its two passes of these rules, so before the top-level `pin` and `pinDigest` objects cleared that default, this rule never applied: every pin and pinDigest shared one branch, and one member that waits for a person held all of them (opentabs#13 about 11 days, karakeep#666 112 hours, scopeweaver#23 77 hours, each behind a third-party image digest). Only updates that merge by themselves join, because Renovate automerges a branch only when every upgrade in it has automerge on; one that waits for a person keeps a branch of its own. The JSONata reads the automerge value the rules above left, so keep this rule and the next after every rule that turns automerge off or back on (the image rules above) and before the prPriority and held rules. A repository whose own rules turn automerge off clears these groups as the last of its own packageRules, as for the docker image groups below. The current-version guard keeps pre-1.0 pins out, and the group guard keeps earlier narrower groups (GitHub Actions, tool runtime dependencies, first-party tool pins, the standards base and runner images, earendil-works packages). Renovate's pin default titles every pin group `pin dependencies`, so `group.commitMessageTopic` names this one.",
+      "matchUpdateTypes": ["pin", "pinDigest"],
+      "matchCurrentVersion": "!/^v?0/",
+      "matchJsonata": ["($not($exists(groupName)) or groupName = null) and automerge = true"],
+      "groupName": "stable dependency pins",
+      "groupSlug": "stable-dependency-pins",
+      "group": {
+        "commitMessageTopic": "stable dependencies"
+      }
+    },
+    {
+      "description": "Ungrouped pre-1.0 pin and pinDigest updates that merge by themselves share one rolling PR in a branch distinct from stable pins, so a pre-1.0 pin that fails its checks cannot stall the stable branch. They inherit the pre-1.0 automerge rule above. Same guards and position as the rule above.",
+      "matchUpdateTypes": ["pin", "pinDigest"],
+      "matchCurrentVersion": "/^v?0/",
+      "matchJsonata": ["($not($exists(groupName)) or groupName = null) and automerge = true"],
+      "groupName": "pre-1.0 dependency pins",
+      "groupSlug": "pre-1-0-dependency-pins",
+      "group": {
+        "commitMessageTopic": "pre-1.0 dependencies"
+      }
+    },
+    {
+      "description": "Ungrouped stable docker image minor, patch and digest updates share one rolling PR per repository, as stable npm and Cargo updates do. A repository gets five open pull requests, Renovate runs every six hours and restarts a repository's job only once after it automerges a branch, so on 2026-12-07 mac-dev-playbook's Dependency Dashboard (#71) listed 17 image minor and patch updates that would merge by themselves waiting for a slot. Only updates that merge by themselves join: Renovate automerges a branch only when every upgrade in it has automerge on, so one held image would hold every other one. The JSONata reads the automerge value the rules above left, so keep this rule and the next after every rule that turns image automerge off or back on (other registries, the release-age re-arm, Docker Hub digests, Python minors) and before the prPriority and held rules; majors never match. A repository's own rules apply after this preset, so a repository that turns automerge off for an image also clears this group, as the last of its own packageRules (mac-dev-playbook does); README.md shows the rule, and the one that takes a single failing image out. pinDigest updates join the pin groups above instead. The current-version guard keeps pre-1.0 images out, and the group guard keeps earlier narrower groups (python runtime version updates, standards base and runner images).",
       "matchDatasources": ["docker"],
       "matchUpdateTypes": ["minor", "patch", "digest"],
       "matchCurrentVersion": "!/^v?0/",

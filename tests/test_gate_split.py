@@ -172,7 +172,8 @@ def test_aggregate_truth_table(tmp_path):
         result, _ = run_shell('Require all applicable Test Gate legs to succeed', tmp_path, job='test-gate',
                               QUALIFICATION=str(qualification).lower(), QUALIFICATION_RESULT='success',
                               QUALIFICATION_PLATFORM=platform, ROUTE_RESULT=route, PLATFORM=platform,
-                              MACOS_CONCERNS=declared, LINUX_RESULT=linux, MACOS_RESULT=macos)
+                              MACOS_CONCERNS=declared, LINUX_RESULT=linux, MACOS_RESULT=macos,
+                              EVENT_NAME='pull_request', IMAGE_RESULT='skipped' if qualification else 'success')
         want_linux = platform != 'macos'
         want_macos = platform == 'macos' or (not qualification and bool(declared))
         expected = ((qualification or route == 'success')
@@ -181,8 +182,24 @@ def test_aggregate_truth_table(tmp_path):
         assert (result.returncode == 0) == expected, (qualification, platform, declared, route, linux, macos)
     result, _ = run_shell('Require all applicable Test Gate legs to succeed', tmp_path, job='test-gate',
                           QUALIFICATION='true', QUALIFICATION_RESULT='failure', QUALIFICATION_PLATFORM='',
-                          LINUX_RESULT='success', MACOS_RESULT='skipped')
+                          LINUX_RESULT='success', MACOS_RESULT='skipped', EVENT_NAME='pull_request',
+                          IMAGE_RESULT='skipped')
     assert result.returncode != 0
+
+
+def test_aggregate_requires_the_image_job_exactly_on_pull_requests(tmp_path):
+    for qualification, event, image in product(
+            (False, True), ('pull_request', 'merge_group', 'push', 'workflow_dispatch'),
+            ('success', 'failure', 'cancelled', 'skipped')):
+        result, _ = run_shell('Require all applicable Test Gate legs to succeed', tmp_path, job='test-gate',
+                              QUALIFICATION=str(qualification).lower(), QUALIFICATION_RESULT='success',
+                              QUALIFICATION_PLATFORM='linux', ROUTE_RESULT='success', PLATFORM='linux',
+                              MACOS_CONCERNS='', LINUX_RESULT='success', MACOS_RESULT='skipped',
+                              EVENT_NAME=event, IMAGE_RESULT=image)
+        want_image = not qualification and event == 'pull_request'
+        assert (result.returncode == 0) == (image == ('success' if want_image else 'skipped')), (qualification, event, image)
+        if result.returncode:
+            assert f'image leg is {"expected" if want_image else "not expected"}' in result.stdout
 
 
 @pytest.mark.parametrize(('platform', 'runner', 'expected'), [
@@ -213,7 +230,7 @@ def test_split_structure_shared_policy_and_evidence_contract():
     assert jobs['test-gate']['timeout-minutes'] == 5
     assert jobs['test-gate']['name'] == 'test-gate'
     assert jobs['test-gate']['permissions'] == {}
-    assert jobs['test-gate']['needs'] == ['route', 'qualification', 'test-gate-linux', MACOS]
+    assert jobs['test-gate']['needs'] == ['route', 'qualification', 'test-gate-linux', MACOS, 'image']
     assert 'always()' in jobs['test-gate']['if']
     for name in ('Require successful project routing or an authorized Release Check',
                  'Check out central JUnit action', 'Require JUnit evidence'):
