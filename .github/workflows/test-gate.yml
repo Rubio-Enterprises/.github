@@ -293,6 +293,12 @@ jobs:
           available=false
           if output=$("${probe[@]}" 2>&1); then
             available=true
+            # Only a command with --skip keeps ci-test-macos-only concerns off this leg; with an
+            # older one the leg keeps today's gate, whose selection already leaves them out
+            if [ -n "${MACOS_ONLY_CONCERNS:-}" ] && ! grep -qF -- '--skip' <<< "$output"; then
+              available=false
+              echo "::notice::standards test-gate here has no --skip for ci-test-macos-only ($MACOS_ONLY_CONCERNS); this leg keeps today's gate until the base update"
+            fi
           else
             # A base without test-gate fails here, and so does a dev container that cannot
             # start. Either way the leg falls back to today's gate, where a manifest still gets
@@ -321,6 +327,9 @@ jobs:
           if [ "${GATE_COMMAND:-false}" = true ]; then
             set --
             for manifest in $MANIFESTS; do set -- "$@" --manifest "$manifest"; done
+            # The router admits only concerns the macOS leg also runs; the policy reader above
+            # has already refused any other name
+            for skipped in ${MACOS_ONLY_CONCERNS:-}; do set -- "$@" --skip "$skipped"; done
             gate=(just exec standards test-gate)
             python=(python3)
             if [ "${CI_IMAGE:-false}" = true ]; then

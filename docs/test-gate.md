@@ -61,6 +61,7 @@ The macOS job installs just in both modes when the gate is enabled. Neither mode
   leaves it out of its artifact name; the macOS leg runs it as declared. The router
   accepts only concerns declared in `ci-test-macos`, so every concern still runs on a
   leg. Route a Test Gate whose every concern is macOS-only to `ci-test-route=macos`.
+  Through the gate command the Linux leg passes `--skip <concern>` for each (below).
 
 Host-native lanes on Linux or macOS can use `actions/macos-tools` with
 `provision: true` and `runners: ''` to install only repository tools from
@@ -163,6 +164,12 @@ makes one call and the call's exit status is the leg's result:
 | Linux leg of a macOS Shape | `just exec standards test-gate` |
 | macOS shape mode | `just --command env STANDARDS_PYTHON=<job Python> <package>/bin/standards test-gate` |
 
+A Linux leg with `ci-test-macos-only` concerns adds `--skip <concern>` for each, after its
+`--manifest` arguments, so the command leaves them to the macOS leg. Only a command whose
+`--help` lists `--skip` can do that. With an older one the probe reports the command as
+absent, with a notice, and the leg keeps today's gate, whose selection already leaves
+them out; a manifest then fails as below until the base update.
+
 The policy reader still writes `concerns` and `artifact-concerns`, so the artifact names
 do not change; `reports/test-gate.json` is in the `reports` artifact. The leg sets
 `package` only when that file gives `package` an exit code, so `dist/` is uploaded only
@@ -177,7 +184,7 @@ Dockerfile names, with the script macOS provisioning uses
 exports, as `just test` does today. `STANDARDS_PYTHON` points the command at the job's
 own Python, which never joins the concerns' `PATH`. Leg mode (`ci-test-macos`) keeps
 the selection loop and checks no manifest: the same repository's Linux leg runs every
-concern and checks them.
+concern other than its `ci-test-macos-only` ones and checks them.
 
 A Release Check qualification with `candidate-base-artifact` runs the candidate's own
 command: the Docker leg builds the Dev Image on the candidate base, and the macOS leg
