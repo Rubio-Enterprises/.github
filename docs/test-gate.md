@@ -40,6 +40,7 @@ report cleanup, outputs and log groups. The dispatcher is staged alongside the
 policy reader in runner temp before the central checkout is removed.
 
 The macOS job installs just in both modes when the gate is enabled. Neither mode uses Docker:
+
 - **Shape mode:** when the whole Test Gate runs on macOS, bootstrap
   mise through `actions/macos-tools` with `provision: false`. Run `setup-macos`
   then each existing
@@ -131,6 +132,85 @@ counted once. Malformed XML, missing reports, failed suite summaries and an
 unsuccessful Lifecycle step all fail. This reuses the XML approach in `e2e.yml`
 rather than a new regex or reporting dependency.
 
+## The gate command and proof manifests
+
+When the repository's environment has `standards test-gate`, that command decides
+the leg in place of the selection loop above and `actions/junit-gate`. Its rules for
+concerns, JUnit evidence, proof manifests and `reports/test-gate.json` are in
+standards' [`docs/test-gate.md`](https://github.com/Rubio-Enterprises/standards/blob/main/docs/test-gate.md);
+this workflow does not restate them. fly-durable's rounds run the same command, so a
+round and CI judge a pull request alike.
+
+After setup, the step `Find standards test-gate` asks the environment for
+`standards test-gate --help`. A base or package without `test-gate` fails it, and so does
+a Linux dev container that cannot start or a Python the macOS command cannot run under; a
+package npm could not fetch leaves nothing to ask. Any of these falls back to today's gate,
+where a manifest still gets the error asking for the base image update; the step prints
+the probe's output, so the log says why. When the probe exits 0, `Run Lifecycle Scripts`
+makes one call and the call's exit status is the leg's result:
+
+| Leg | Call |
+| --- | --- |
+| CI Image | `standards test-gate` |
+| Compose, on a hosted or Docker runner | `just exec standards test-gate` |
+| Linux leg of a macOS Shape | `just exec standards test-gate` |
+| macOS shape mode | `just --command env STANDARDS_PYTHON=<job Python> <package>/bin/standards test-gate` |
+
+The policy reader still writes `concerns` and `artifact-concerns`, so the artifact names
+do not change; `reports/test-gate.json` is in the `reports` artifact. The leg sets
+`package` only when that file gives `package` an exit code, so `dist/` is uploaded only
+once the script was attempted, as the `package` artifact below requires.
+The command writes plain text. Its output passes through `scripts/test-gate-annotate.py`,
+which groups each concern's output and shows the result's problems as error annotations
+and its Opt-outs as notices; the command's exit status still decides the leg.
+The macOS job fetches the `@rubio-enterprises/standards` package for the base its
+Dockerfile names, with the script macOS provisioning uses
+([`actions/macos-tools/standards-package.sh`](../actions/macos-tools/standards-package.sh):
+`main` means the newest release). `just --command` gives the concerns the justfile's
+exports, as `just test` does today. `STANDARDS_PYTHON` points the command at the job's
+own Python, which never joins the concerns' `PATH`. Leg mode (`ci-test-macos`) keeps
+the selection loop and checks no manifest: the same repository's Linux leg runs every
+concern and checks them.
+
+A Release Check qualification with `candidate-base-artifact` runs the candidate's own
+command: the Docker leg builds the Dev Image on the candidate base, and the macOS leg
+runs `bin/standards` from the candidate's `source.tar.gz`.
+
+### Proof manifests
+
+`Find proof manifests` passes one `--manifest` for each `.proof/<issue>.json` that
+the pull request or merge group adds, changes or renames into place:
+
+| Event | Compared with |
+| --- | --- |
+| `pull_request` | the first parent of GitHub's merge commit, or the merge base when the head itself is checked out |
+| `merge_group` | the merge group's base commit |
+| a push, a default-branch call or a Release Check qualification | nothing: no manifest is passed |
+
+A deleted manifest and files below a subdirectory of `.proof/` are not passed. A
+changed JSON file directly in `.proof/` whose name is not a positive issue number
+fails the leg.
+
+### Without the command
+
+Until a repository's base image has the command, its legs run the selection loop
+and JUnit check above with the same steps, outputs and artifact names. A manifest
+then fails the leg before any concern runs, since nothing could check it:
+
+```text
+.proof/146.json needs standards test-gate, which this repository's base image does not have yet; merge the base image update first
+```
+
+A whole-gate Opt-out still builds and runs nothing, but a manifest under it fails the
+leg the same way, with the reason from `.github/standards.toml`:
+
+```text
+.proof/146.json cannot be checked: the Test Gate is opted out (documentation only)
+```
+
+The fallback and the reader's concern selection can go once `org-ops standards status`
+shows every onboarded repository on a base image with the command.
+
 ## Artifacts
 
 Every execution leg keeps Lifecycle evidence on passing and failing runs. This
@@ -142,6 +222,7 @@ The aggregate does not upload. Each leg offers up to two artifacts, retained for
 - `reports`: contents of `reports/`, with `test/`, `test-e2e/`, `coverage/` and other
   diagnostic directories at the artifact root. Only JUnit XML belongs under
   `reports/test/` and `reports/test-e2e/`: the validator parses every XML file there.
+  On the gate command's path, the command's `reports/test-gate.json` is at the root.
 - `package`: contents of `dist/`, only after the `package` Lifecycle Script was
   attempted, including a failed package's partial output. `dist/` is the single
   packaged-output directory. Scripts writing elsewhere must copy their output

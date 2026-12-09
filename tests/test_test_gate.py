@@ -21,13 +21,26 @@ def step(name, job='test-gate-linux'):
     return next(item for item in WORKFLOW['jobs'][job]['steps'] if item.get('name') == name)
 
 
+# How GitHub runs a step's script, by its `shell:`; a step without one runs as `bash -e`, so
+# the step itself must ask for pipefail where a pipeline's failure has to fail it
+SHELLS = {
+    None: ['bash', '-e', '-c'],
+    'bash': ['bash', '--noprofile', '--norc', '-e', '-o', 'pipefail', '-c'],
+    'sh': ['sh', '-e', '-c'],
+}
+
+
+def github_shell(item):
+    return SHELLS[item.get('shell')]
+
+
 def run_shell(name, root, job='test-gate-linux', **env):
     output = root / 'output'
     output.write_text('')
     shutil.copyfile(ROOT / 'scripts/test-gate-policy.py', root / 'test-gate-policy.py')
     action = ROOT / 'actions/lifecycle'
     stage = json.loads(subprocess.check_output(['yq', '-o=json', str(action / 'action.yml')], text=True))['runs']['steps'][0]
-    staged = subprocess.run(['bash', '-e', '-c', stage['run']], cwd=root,
+    staged = subprocess.run([*github_shell(stage), stage['run']], cwd=root,
                             env={**os.environ, 'GITHUB_ACTION_PATH': str(action),
                                  'RUNNER_TEMP': str(root), 'GITHUB_OUTPUT': str(output)},
                             capture_output=True, text=True)
@@ -36,7 +49,7 @@ def run_shell(name, root, job='test-gate-linux', **env):
         shutil.copyfile(root / 'macos-recipe.sh', root / 'lifecycle/macos-recipe.sh')
     output.write_text('')
     result = subprocess.run(
-        ['bash', '-e', '-o', 'pipefail', '-c', step(name, job)['run']], cwd=root,
+        [*github_shell(step(name, job)), step(name, job)['run']], cwd=root,
         env={**os.environ, 'GITHUB_OUTPUT': str(output), 'RUNNER_TEMP': str(root),
              'POLICY_PYTHON': sys.executable, **env},
         capture_output=True, text=True,
