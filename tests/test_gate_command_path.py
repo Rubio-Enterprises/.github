@@ -200,6 +200,7 @@ with open(os.environ['CALLS'], 'a') as stream:
     stream.write(json.dumps({{'command': {name!r}, 'args': sys.argv[1:],
                              'STANDARDS_PYTHON': os.environ.get('STANDARDS_PYTHON'),
                              'JUST_EXPORT': os.environ.get('JUST_EXPORT'),
+                             'MISE_OVERRIDE_CONFIG_FILENAMES': os.environ.get('MISE_OVERRIDE_CONFIG_FILENAMES'),
                              'PATH': os.environ['PATH']}}) + '\\n')
 if '--help' not in sys.argv and 'FAKE_RESULT' in os.environ:
     os.makedirs('reports', exist_ok=True)
@@ -215,7 +216,7 @@ sys.exit(code)
 
 
 def shows_failure(stdout):
-    """The probe printed why it failed, so a Docker or mise fault does not pass for a base without it."""
+    """The probe printed why it failed, so the log says why the leg fell back to today's gate."""
     lines = stdout.splitlines()
     group = '::group::standards test-gate --help did not succeed'
     return group in lines and lines[lines.index(group):lines.index(group) + 3] == [group, FAILURE, '::endgroup::']
@@ -293,7 +294,7 @@ def test_the_command_decides_a_linux_leg_in_one_call(tmp_path, image, shape, pre
                              **({'package': package} if package else {})}
 
 
-def test_the_ci_images_python_annotates_and_reads_the_result_under_the_standards_config(tmp_path):
+def test_the_ci_images_python_runs_under_the_standards_config_and_the_concerns_under_the_jobs(tmp_path):
     scripts(tmp_path)
     env = with_fakes(tmp_path, 'standards')
     python = tmp_path / 'fake/python3'
@@ -306,6 +307,9 @@ def test_the_ci_images_python_annotates_and_reads_the_result_under_the_standards
                              **env)
     assert result.returncode == 0, result.stderr
     assert outputs(text)['package'] == 'true'
+    # The concerns run under the repository's mise config, as the loop runs them
+    [call] = calls(tmp_path)
+    assert call['MISE_OVERRIDE_CONFIG_FILENAMES'] == '/etc/mise/config.toml'
 
 
 @pytest.mark.parametrize('job', [LINUX, MACOS])

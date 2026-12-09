@@ -142,10 +142,12 @@ this workflow does not restate them. fly-durable's rounds run the same command, 
 round and CI judge a pull request alike.
 
 After setup, the step `Find standards test-gate` asks the environment for
-`standards test-gate --help`. When that fails, the step prints its output, so a Docker,
-npm or mise fault shows in the log rather than passing for a base without the command. When it
-exits 0, `Run Lifecycle Scripts` makes one call and the call's exit status is the leg's
-result:
+`standards test-gate --help`. A base or package without `test-gate` fails it, and so does
+a Linux dev container that cannot start or a Python the macOS command cannot run under; a
+package npm could not fetch leaves nothing to ask. Any of these falls back to today's gate,
+where a manifest still gets the error asking for the base image update; the step prints
+the probe's output, so the log says why. When the probe exits 0, `Run Lifecycle Scripts`
+makes one call and the call's exit status is the leg's result:
 
 | Leg | Call |
 | --- | --- |

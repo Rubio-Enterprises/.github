@@ -293,7 +293,9 @@ jobs:
           if output=$("${probe[@]}" 2>&1); then
             available=true
           else
-            # A Docker or mise failure must not pass for a base without the command
+            # A base without test-gate fails here, and so does a dev container that cannot
+            # start. Either way the leg falls back to today's gate, where a manifest still gets
+            # the base image error; the output says which it was
             echo "::group::standards test-gate --help did not succeed"
             printf '%s\n' "$output"
             echo '::endgroup::'
@@ -600,7 +602,9 @@ jobs:
           elif output=$(STANDARDS_PYTHON="$POLICY_PYTHON" "$package/bin/standards" test-gate --help 2>&1); then
             available=true
           else
-            # An npm or mise failure must not pass for a package without the command
+            # A package without test-gate fails here, and so does a Python the command cannot
+            # run under; a failed fetch is the branch above. Either way the leg falls back to
+            # today's gate, where a manifest still gets the base image error; the output says why
             echo "::group::standards test-gate --help did not succeed"
             printf '%s\n' "$output"
             echo '::endgroup::'
