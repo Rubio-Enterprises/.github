@@ -60,7 +60,8 @@ def test_central_checkouts_do_not_overlap_repository_execution():
     assert steps.index(policy) < steps.index(stage) < steps.index(early)
     assert 'rm -rf .cache/central-test-gate' in stage['run']
     assert policy['with']['sparse-checkout'].splitlines() == [
-        'scripts/test-gate-policy.py', 'actions/lifecycle', 'actions/macos-tools', 'actions/release-asset']
+        'scripts/test-gate-policy.py', 'scripts/test-gate-annotate.py', 'actions/lifecycle', 'actions/macos-tools',
+        'actions/release-asset']
     dispatcher = next(s for s in steps if s.get('name') == 'Stage Lifecycle dispatcher')
     assert dispatcher['uses'] == './.cache/central-test-gate/actions/lifecycle'
     assert steps.index(policy) < steps.index(dispatcher) < steps.index(stage)
@@ -71,7 +72,8 @@ def test_central_checkouts_do_not_overlap_repository_execution():
     assert steps.index(early) < steps.index(prepare) < steps.index(remove) < setup < lifecycle < steps.index(junit)
     assert junit['with']['sparse-checkout'].splitlines() == ['actions/junit-gate', 'actions/gate-artifacts']
     evidence = next(s for s in steps if s.get('name') == 'Require JUnit evidence')
-    assert junit['if'] == evidence['if']
+    # standards test-gate checks JUnit itself, so the action only runs on the fallback path
+    assert evidence['if'] == junit['if'].replace(' }}', " && steps.command.outputs.available != 'true' }}")
     assert steps.index(junit) < steps.index(evidence)
 
 

@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "phase": "head",
+  "outcome": "failed",
+  "optOut": null,
+  "concerns": [
+    {
+      "name": "test",
+      "status": "passed",
+      "exitCode": 0,
+      "seconds": 0.0,
+      "optOut": null,
+      "junit": {
+        "reports": 1,
+        "executed": 1,
+        "skipped": 0,
+        "failed": 0
+      }
+    },
+    {
+      "name": "typecheck",
+      "status": "failed",
+      "exitCode": 2,
+      "seconds": 0.0,
+      "optOut": null,
+      "junit": null
+    },
+    {
+      "name": "package",
+      "status": "opted-out",
+      "exitCode": null,
+      "seconds": null,
+      "optOut": "no packaged output yet",
+      "junit": null
+    }
+  ],
+  "manifests": [
+    {
+      "path": ".proof/7.json",
+      "issue": 7,
+      "tests": [
+        {
+          "criterion": 1,
+          "verifiedBy": "test",
+          "concern": "test",
+          "classname": "tests/a.test.ts",
+          "name": "c01 missing",
+          "atBase": "assertion",
+          "origin": "new",
+          "observed": "missing",
+          "failure": null,
+          "accepted": false,
+          "reason": "it is missing from reports/test"
+        }
+      ]
+    }
+  ],
+  "problems": [
+    ".proof/7.json: \"c01 missing\" (test, criterion 1): it is missing from reports/test",
+    "bin/typecheck.sh exited 2"
+  ]
+}

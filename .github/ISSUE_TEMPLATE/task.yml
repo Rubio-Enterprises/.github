@@ -8,7 +8,7 @@ body:
     attributes:
       value: |
         This form captures the Intent—what is asked and why—for documentation, maintenance, infrastructure or other concrete work.
-        Decisions, scope and acceptance criteria are added later in Refinement.
+        Acceptance criteria are added later, in refinement.
         Filing does not mean approval; keep answers concise and leave out secrets.
   - type: textarea
     id: problem
@@ -29,13 +29,16 @@ body:
     validations:
       required: true
   - type: textarea
-    id: constraints
+    id: boundaries
     attributes:
-      label: "Constraints"
-      description: 'Optional: what must not change, and what limits apply to any solution? "None" is a valid answer.'
+      label: "Boundaries"
+      description: 'Optional: "Must hold:" lines for what the change must not break or change, and "Not in this issue:" lines for what it leaves out.'
       placeholder: |
-        - Keep the current task runner and CI configuration.
-        - Do not upgrade dependencies as part of this work.
+        Must hold:
+        - The task runner and CI configuration stay as they are.
+
+        Not in this issue:
+        - Dependency upgrades.
     validations:
       required: false
   - type: textarea
@@ -43,21 +46,10 @@ body:
     attributes:
       label: "Open questions"
       description: >-
-        Include a question only if its answer would change the Outcome, scope or a constraint,
-        or if it is a decision you want to be asked about.
+        Optional: include a question only if its answer would change the Outcome or the Boundaries.
         For example: "Should setup cover a clean machine, or assume prerequisites are installed?"
-        and "One setup guide or separate guides? I have a view."
         Leaving this empty is normal.
       placeholder: |
         Should the setup instructions cover both macOS and Linux?
-    validations:
-      required: false
-  - type: textarea
-    id: references
-    attributes:
-      label: "References"
-      description: "Optional: links for context, never required reading. Use only sources readers can open (GitHub links, Knowledge documents, attachments), not local paths."
-      placeholder: |
-        Link to the setup guide and the change that removed the old task aliases.
     validations:
       required: false

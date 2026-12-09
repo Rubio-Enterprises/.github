@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import py_compile
 import re
 import subprocess
 import tempfile
@@ -12,6 +13,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 POLICY = ROOT / "actions/app-image/trivy-secret.yaml"
 THIRD_PARTY = ("usr/local/bin/widevine_cdm/**", "**/site-packages/pywiim/api/constants.py")
+ANTHROPIC = "app/.venv/lib/python3.15/site-packages/anthropic/"
+ANTHROPIC_DOCSTRINGS = tuple(ANTHROPIC + name for name in (
+    "resources/beta/agents/agents.py",
+    "resources/beta/agents/__pycache__/agents.cpython-315.pyc",
+    "types/beta/agent_create_params.py",
+    "types/beta/agent_update_params.py",
+    "types/beta/beta_managed_agents_agent.py",
+    "types/beta/beta_managed_agents_session_agent.py",
+    "types/beta/beta_managed_agents_session_thread_agent.py",
+))
+DOCSTRING = 'def update():\n    """Send null or `{"type": "service_account"}` to restore the default."""\n'
 
 
 def pem(label: str = "RSA PRIVATE KEY") -> str:
@@ -24,14 +36,18 @@ class ThirdPartyFilesAreNarrowlySkipped(unittest.TestCase):
     def test_each_third_party_path_is_exact_and_explained(self):
         lines = POLICY.read_text().splitlines()
         patterns = re.findall(r'^  - "([^"]+)"$', "\n".join(lines), re.MULTILINE)
-        self.assertEqual(tuple(patterns[-2:]), THIRD_PARTY)
-        for pattern in THIRD_PARTY:
+        self.assertEqual(tuple(patterns[-len(THIRD_PARTY + ANTHROPIC_DOCSTRINGS):]), THIRD_PARTY + ANTHROPIC_DOCSTRINGS)
+        for pattern in (*THIRD_PARTY, ANTHROPIC_DOCSTRINGS[0]):
             comment = lines[lines.index(f'  - "{pattern}"') - 1]
             self.assertTrue(comment.startswith("  # "), pattern)
         self.assertIn("ghcr.io/music-assistant/server", POLICY.read_text())
         self.assertIn("pywiim", POLICY.read_text())
+        self.assertIn("gcp-service-account", POLICY.read_text())
+        for pattern in ANTHROPIC_DOCSTRINGS:
+            self.assertNotIn("*", pattern)
         # no extension or directory wide escape hatch for keys
-        for broad in ("**/*.pem", "**/*.key", "**/*.py", "usr/**", "**/site-packages/**"):
+        for broad in ("**/*.pem", "**/*.key", "**/*.py", "**/*.pyc", "usr/**", "app/**", "**/site-packages/**",
+                      "**/site-packages/anthropic/**", "app/.venv/**"):
             self.assertNotIn(f'"{broad}"', POLICY.read_text())
 
 
@@ -47,7 +63,12 @@ class RealTrivy(unittest.TestCase):
     def put(self, name: str, content: str) -> None:
         path = self.fixture / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content)
+        if name.endswith(".pyc"):
+            source = self.root / "module.py"
+            source.write_text(content)
+            py_compile.compile(str(source), cfile=str(path), doraise=True)
+        else:
+            path.write_text(content)
 
     def findings(self) -> set[str]:
         out = self.root / "out.json"
@@ -77,6 +98,22 @@ class RealTrivy(unittest.TestCase):
         )
         for name in planted:
             self.put(name, pem())
+        self.assertEqual(self.findings(), set(planted))
+
+    def test_the_anthropic_docstrings_pass_and_the_same_text_anywhere_else_fails(self):
+        for name in ANTHROPIC_DOCSTRINGS:
+            self.put(name, DOCSTRING)
+        self.assertEqual(self.findings(), set())
+        planted = (
+            ANTHROPIC + "resources/beta/agents/sessions.py",
+            ANTHROPIC + "resources/beta/agents/__pycache__/sessions.cpython-315.pyc",
+            "app/.venv/lib/python3.15/site-packages/otherpkg/types/beta/agent_create_params.py",
+            "app/.venv/lib/python3.16/site-packages/anthropic/types/beta/agent_update_params.py",
+            "srv/app/.venv/lib/python3.15/site-packages/anthropic/types/beta/beta_managed_agents_agent.py",
+            "app/service_account.json",
+        )
+        for name in planted:
+            self.put(name, DOCSTRING)
         self.assertEqual(self.findings(), set(planted))
 
 
