@@ -38,8 +38,10 @@ AGENT_SANDBOX_DEPS = [
     "registry.k8s.io/agent-sandbox/agent-sandbox-controller",
 ]
 CLAUDE_CODE_DEP = "@anthropic-ai/claude-code"
-# Renovate's default schedule while the temporary daily drain is on (from 2026-11-25)
+# Renovate's default schedule: the preset sets none, so branches open at any time
 DEFAULT_SCHEDULE = ["at any time"]
+# The preset's per-repository limit on open Renovate branches and pull requests
+OPEN_LIMIT = 10
 UNGROUPED_EXPRESSION = "$not($exists(groupName)) or groupName = null"
 WAITS_FOR_PERSON_EXPRESSION = "automerge = false"
 # The docker image groups take only ungrouped updates that merge by themselves
@@ -243,16 +245,16 @@ class RenovateConfigContractTests(unittest.TestCase):
     def test_global_backlog_posture_is_exact(self) -> None:
         self.assertTrue(CONFIG["dependencyDashboard"])
         self.assertEqual(CONFIG["timezone"], "America/Chicago")
-        # Temporary daily drain from 2026-11-25: restore schedule:weekends once the backlog
-        # is below about 20, together with the hourly limits below.
-        self.assertNotIn("schedule:weekends", CONFIG["extends"])
+        # Owner's decision of 2026-12-07: any time, no hourly cap, about ten open at once.
+        self.assertFalse([preset for preset in CONFIG["extends"] if preset.startswith("schedule:")])
         self.assertNotIn("schedule", CONFIG)
         self.assertNotIn(":disableDependencyDashboard", CONFIG["extends"])
-        # Temporary backlog drain from 2026-11-21; revert both to 1 afterwards.
-        self.assertEqual(CONFIG["commitHourlyLimit"], 5)
-        self.assertEqual(CONFIG["prHourlyLimit"], 5)
-        self.assertEqual(CONFIG["prConcurrentLimit"], 5)
-        self.assertEqual(CONFIG["branchConcurrentLimit"], 5)
+        # :disableRateLimiting would also lift the concurrent limits to no limit.
+        self.assertNotIn(":disableRateLimiting", CONFIG["extends"])
+        self.assertEqual(CONFIG["commitHourlyLimit"], 0)
+        self.assertEqual(CONFIG["prHourlyLimit"], 0)
+        self.assertEqual(CONFIG["prConcurrentLimit"], OPEN_LIMIT)
+        self.assertEqual(CONFIG["branchConcurrentLimit"], OPEN_LIMIT)
         self.assertEqual(CONFIG["rebaseWhen"], "conflicted")
         self.assertEqual(CONFIG["minimumReleaseAge"], "7 days")
 
@@ -547,8 +549,8 @@ class RenovateConfigContractTests(unittest.TestCase):
                     self.assertEqual(resolved["automerge"], not (held or python_minor))
                     self.assertFalse(resolved["platformAutomerge"])
                     self.assertEqual(resolved["draftPR"], held)
-                    self.assertEqual(resolved["prConcurrentLimit"], 1 if held else 5)
-                    self.assertEqual(resolved["branchConcurrentLimit"], 1 if held else 5)
+                    self.assertEqual(resolved["prConcurrentLimit"], 1 if held else OPEN_LIMIT)
+                    self.assertEqual(resolved["branchConcurrentLimit"], 1 if held else OPEN_LIMIT)
                     self.assertEqual(
                         resolved["minimumReleaseAge"], None if update == "pin" else "7 days"
                     )
@@ -1165,8 +1167,8 @@ class RenovateConfigContractTests(unittest.TestCase):
                 resolved = _resolve_dependency(dependency)
                 self.assertEqual(resolved["draftPR"], held)
                 self.assertEqual(resolved["automerge"], not held)
-                self.assertEqual(resolved["prConcurrentLimit"], 1 if held else 5)
-                self.assertEqual(resolved["branchConcurrentLimit"], 1 if held else 5)
+                self.assertEqual(resolved["prConcurrentLimit"], 1 if held else OPEN_LIMIT)
+                self.assertEqual(resolved["branchConcurrentLimit"], 1 if held else OPEN_LIMIT)
 
     def test_held_posture_survives_all_group_and_fast_lane_overrides(self) -> None:
         fixtures = (
@@ -1227,8 +1229,8 @@ class RenovateConfigContractTests(unittest.TestCase):
                         self.assertTrue(resolved["automerge"])
                         self.assertFalse(resolved["platformAutomerge"])
                         self.assertFalse(resolved["draftPR"])
-                        self.assertEqual(resolved["prConcurrentLimit"], 5)
-                        self.assertEqual(resolved["branchConcurrentLimit"], 5)
+                        self.assertEqual(resolved["prConcurrentLimit"], OPEN_LIMIT)
+                        self.assertEqual(resolved["branchConcurrentLimit"], OPEN_LIMIT)
                         self.assertEqual(
                             resolved["minimumReleaseAge"],
                             None if name in first_party else "7 days",

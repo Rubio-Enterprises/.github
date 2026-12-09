@@ -49,8 +49,8 @@ zstd level 9, no attestations, and no standards package secret.
 
 Each repository pins the Base Image in its Dockerfile's first `FROM`
 (`ghcr.io/rubio-enterprises/base:main@sha256:…`) and the runner image in
-`COPY --from`. In a repository's weekend window (America/Chicago), Renovate opens
-one grouped pull request that moves both digests, and merges it on a later run
+`COPY --from`. On its next run of a repository, Renovate opens one grouped pull
+request that moves both digests, and merges it on a later run
 once the Checks pass. The rule is `default.json` in this repository. A new
 repository starts unpinned (`starter/Dockerfile` stays `:main`) until its first
 Renovate pull request. Publishing a new base does not trigger a repository build,

@@ -18,10 +18,10 @@
   ],
   "timezone": "America/Chicago",
   "dependencyDashboard": true,
-  "commitHourlyLimit": 5,
-  "prHourlyLimit": 5,
-  "prConcurrentLimit": 5,
-  "branchConcurrentLimit": 5,
+  "commitHourlyLimit": 0,
+  "prHourlyLimit": 0,
+  "prConcurrentLimit": 10,
+  "branchConcurrentLimit": 10,
   "rangeStrategy": "bump",
   "minimumReleaseAge": "7 days",
   "rebaseWhen": "conflicted",
@@ -486,7 +486,7 @@
       "prPriority": -1
     },
     {
-      "description": "Renovate-classified majors are held drafts, including 0.x updates classified as major. Concurrent limits share the repository backlog count: a held draft opens only when no other Renovate PR is open, and one unattended draft cannot fill all five slots. Closing it declines that version. Keep this rule last so earlier rules cannot re-arm a major.",
+      "description": "Renovate-classified majors are held drafts, including 0.x updates classified as major. Concurrent limits share the repository backlog count: a held draft opens only when no other Renovate PR is open, and one unattended draft cannot fill all ten slots. Closing it declines that version. Keep this rule last so earlier rules cannot re-arm a major.",
       "matchUpdateTypes": ["major"],
       "draftPR": true,
       "automerge": false,
