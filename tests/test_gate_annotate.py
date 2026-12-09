@@ -1,5 +1,6 @@
 """scripts/test-gate-annotate.py, against output the real `standards test-gate` printed."""
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -53,6 +54,14 @@ def test_a_run_that_could_not_check_is_an_error(tmp_path):
     assert result.returncode == 0
     assert result.stdout == (
         "::error::refused manifest .proof/8.json: [Errno 2] No such file or directory: '.proof/8.json'\n")
+
+
+def test_output_that_is_not_utf8_passes_through(tmp_path):
+    # Strict decoding, as some locales give, must not fail the leg or break the command's pipe
+    result = subprocess.run([sys.executable, str(ANNOTATE)], cwd=tmp_path, input=b'== bin/test.sh\ncaf\xe9\n',
+                            capture_output=True, env={**os.environ, 'PYTHONIOENCODING': 'utf-8:strict'})
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == b'::group::bin/test.sh\n== bin/test.sh\ncaf\xe9\n::endgroup::\n'
 
 
 def test_a_concern_that_never_finishes_its_group_is_closed(tmp_path):

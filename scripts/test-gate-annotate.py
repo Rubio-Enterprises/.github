@@ -57,6 +57,9 @@ def annotate(out):
 
 
 def main():
+    # A concern's output need not be UTF-8: pass its bytes through rather than fail the leg
+    for stream in (sys.stdin, sys.stdout):
+        stream.reconfigure(errors='surrogateescape')
     copy(sys.stdin, sys.stdout)
     annotate(sys.stdout)
     sys.stdout.flush()
