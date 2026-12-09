@@ -73,16 +73,22 @@ jobs:
       - id: test
         run: echo "tests_ran=true" >> "$GITHUB_OUTPUT"
 
+  # The required context (dot-github-private terraform/dotgithub-checks.tf). Not
+  # `test-gate`: this repository's own skipped run of the injected test-gate.yml
+  # reports that name too, and a skipped check would satisfy the requirement.
   aggregate:
-    name: test-gate
+    name: bootstrap-test-gate
     if: ${{ always() }}
-    needs: [canonical-tests]
+    needs: [dependency-review, canonical-tests]
     runs-on: ${{ fromJSON(vars.RUNNERS || '{}').small || fromJSON('["ubuntu-slim"]') }}
     timeout-minutes: 120
     env:
       NEEDS_JSON: ${{ toJSON(needs) }}
+      # dependency-review's own condition: a skip is accepted only where it does not apply
+      REVIEW_EXPECTED: ${{ github.event_name == 'pull_request' && github.event.repository.visibility == 'public' }}
     steps:
-      - name: Require successful non-empty test execution
+      - name: Require successful non-empty test execution and the dependency review
         run: >-
-          jq -e 'length > 0 and all(.[]; .result == "success" and
-          .outputs.tests_ran == "true")' <<<"$NEEDS_JSON"
+          jq -e --arg review "$REVIEW_EXPECTED" '.["canonical-tests"].result == "success" and
+          .["canonical-tests"].outputs.tests_ran == "true" and .["dependency-review"].result ==
+          (if $review == "true" then "success" else "skipped" end)' <<<"$NEEDS_JSON"

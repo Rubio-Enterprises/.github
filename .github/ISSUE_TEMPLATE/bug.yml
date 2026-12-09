@@ -13,7 +13,7 @@ body:
         An initial report does not need a complete reproducer. Describe what you know;
         if steps, version, or environment details are unknown, say so instead of guessing.
         A durable reproducer is needed before unattended agent execution.
-        Examples are illustrative, not reports about this repository. Redact secrets from logs.
+        Examples are illustrative, not reports about this repository. Redact secrets from output and screenshots.
   - type: textarea
     id: description
     attributes:
@@ -48,9 +48,13 @@ body:
     id: actual
     attributes:
       label: "Actual behavior"
-      description: "Describe the result you observed, including frequency when known."
+      description: "Describe the result you observed, including frequency when known, with sanitized output or screenshots."
       placeholder: |
-        A warning precedes the JSON on stdout. It occurs whenever the sample configuration triggers the warning.
+        A warning precedes the JSON on stdout whenever the sample configuration triggers it:
+
+            Warning: optional source is unavailable
+            []
+            jq: parse error before the JSON array
     validations:
       required: true
   - type: input
@@ -82,26 +86,5 @@ body:
         Setup: use the environment definition committed at that revision.
         Reproduce: run the commands in reproductions/json-output/README.md.
         Evidence: attach the sanitized stdout and parser error; expected output is valid JSON.
-    validations:
-      required: false
-  - type: textarea
-    id: logs
-    attributes:
-      label: "Logs"
-      description: "Optional: paste the relevant sanitized output, not an entire unrelated log archive."
-      placeholder: |
-        Warning: optional source is unavailable
-        []
-        jq: parse error before the JSON array
-      render: text
-    validations:
-      required: false
-  - type: textarea
-    id: context
-    attributes:
-      label: "Additional context"
-      description: "Optional: link related issues or attach sanitized screenshots and other useful evidence. Use only sources readers can open (GitHub links, Knowledge documents, attachments), not local paths."
-      placeholder: |
-        The previous release produced parseable output with the same input. Attach the two short output samples.
     validations:
       required: false

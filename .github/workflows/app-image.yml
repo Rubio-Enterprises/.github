@@ -80,6 +80,12 @@ name: app image (reusable)
         description: Job timeout, queue time excluded
         type: number
         default: 45
+      heavy-build:
+        description: >-
+          Run the build job on the heavy image Scale Set (linux-x64-imagexl), which runs at most two builds at a time, instead of
+          the image Scale Set. For a build whose steps hold more than about 1.5 GiB in BuildKit. Promote ignores it
+        type: boolean
+        default: false
     outputs:
       digest:
         description: Digest of the built image (the index digest when it carries attestations)
@@ -104,8 +110,9 @@ jobs:
       contents: read
       packages: write
       id-token: write
-    # The image Scale Set's own label is the fallback: the daemon is reachable only from there, so hosted runners cannot build
-    runs-on: ${{ fromJSON(vars.RUNNERS || '{}').image || fromJSON('["linux-x64-image"]') }}
+    # Each image Scale Set's own label is its fallback: the daemon is reachable only from them, so hosted runners cannot build.
+    # heavy-build selects the heavy Scale Set, which runs at most two builds at a time; without it the route is the image one
+    runs-on: ${{ inputs.heavy-build && (fromJSON(vars.RUNNERS || '{}').imagexl || fromJSON('["linux-x64-imagexl"]')) || (fromJSON(vars.RUNNERS || '{}').image || fromJSON('["linux-x64-image"]')) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     env:
       BUILDX_NO_DEFAULT_ATTESTATIONS: "1"
@@ -147,9 +154,9 @@ jobs:
           submodules: ${{ inputs.submodules }}
           persist-credentials: false
       - name: Set up Node
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
-          node-version: "24.22.3"
+          node-version: "26.14.0"
           package-manager-cache: false
       - name: Install the Build Service client tools
         uses: Rubio-Enterprises/.github/actions/build-service@main
@@ -275,9 +282,9 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
       - name: Set up Node
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
-          node-version: "24.22.3"
+          node-version: "26.14.0"
           package-manager-cache: false
       - name: Install the registry client tools
         uses: Rubio-Enterprises/.github/actions/build-service@main

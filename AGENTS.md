@@ -52,7 +52,14 @@ seven days, including failures and default-branch runs. Read the artifact naming
 and file-boundary contract before changing output paths or adding a consumer. The org ruleset
 requires the workflow identity; the required result stays `test-gate`, aggregating
 `test-gate-linux` and `test-gate-macos`. The macOS job preserves shape-mode coverage
-or runs declared `ci-test-macos` concerns directly. Repositories keep only exception
+or runs declared `ci-test-macos` concerns directly. Where the repository's base has
+`standards test-gate`, one call of it decides a leg and checks the proof manifests
+the pull request adds or changes; otherwise the leg keeps its own selection loop and
+fails on any manifest. A macOS Shape takes the command from the standards package its
+Dockerfile names: the newest npm release when the Dockerfile says `main`, whatever digest
+it pins. The command's rules live in standards'
+[`docs/test-gate.md`](https://github.com/Rubio-Enterprises/standards/blob/main/docs/test-gate.md),
+not here. Repositories keep only exception
 reasons in `.github/standards.toml`. `bootstrap-test-gate.yml` independently tests this source repo.
 
 The Copier-era gate workflows (`standards-gates`, `lint-hooks`, `typecheck-ts`, `build`),
@@ -70,7 +77,7 @@ preset are retired (standards v2 flag day, 2026-10-31).
 | `standards-cache.yml` | Verifies public default-branch heads (`docs/reusable-workflows/standards-cache.md`). Writes, on the default branch, the weekly workspace-local trivy-database cache the injected `standards` job restores (its pull-request runs cannot share caches); the starter caller runs it on push to `main` and dispatch with `packages: read`. Keys must match `standards.yml`'s (`tests/test_standards_cache.py`) |
 | `release-please.yml` | release-please with the `rubio-release-please` App token; the starter caller runs it when `release-please-config.json` exists. See [`docs/reusable-workflows/release-please.md`](docs/reusable-workflows/release-please.md) |
 | `repository-image.yml` | Builds the repository's `ci` target from its own `Dockerfile` on the Build Service (amd64) and publishes `devcontainer-ci:main`; dev images are never built or published (host-first shape §7). See [`docs/reusable-workflows/repository-image.md`](docs/reusable-workflows/repository-image.md) |
-| `app-image-pipeline.yml` | One App Image, built once, tested and promoted: a candidate on the Build Service (amd64) or natively on the arm pool, tier 1 structure checks, a smoke test, the repository's `just test-image` (`bin/test-image.sh`), then a retag of the tested digest. Callers grant `contents: read`, `packages: write` and `id-token: write`. Read [`docs/reusable-workflows/app-image-pipeline.md`](docs/reusable-workflows/app-image-pipeline.md) before changing the job graph or where repository code may run |
+| `app-image-pipeline.yml` | One App Image, built once, tested and promoted: a candidate on the Build Service (amd64) or natively on the arm pool, tier 1 structure checks, a smoke test, the repository's `just test-image` (`bin/test-image.sh`), then a retag of the tested digest. `heavy-build: true` moves the amd64 build to the heavy image pool. Callers grant `contents: read`, `packages: write` and `id-token: write`. Read [`docs/reusable-workflows/app-image-pipeline.md`](docs/reusable-workflows/app-image-pipeline.md) before changing the job graph or where repository code may run |
 | `app-image.yml` | The pipeline's builder, called only by it (amd64 only, private repositories): a `candidate` image or a `promote` of a tested candidate. Callers grant `contents: read`, `packages: write` and `id-token: write` on every calling job. Repository code never runs in the credentialed `build` job: the Dockerfile consumes `/opt/standards` from the base image, not an installed npm bundle. Read [`docs/reusable-workflows/app-image.md`](docs/reusable-workflows/app-image.md) before changing it; its job's `job_workflow_ref` is on the Private CA's allowed list in mac-dev-playbook |
 | `pages.yml` | Build a site with the shared Lifecycle dispatcher on the Test Gate's project route, then deploy a declared directory to Pages. Refuses repositories with CodeWiki metadata. Before changing inputs, build environment or deployment, read [`docs/reusable-workflows/pages.md`](docs/reusable-workflows/pages.md) |
 | `codewiki-pages.yml` | Push-to-default deploy of a committed CodeWiki (`docs/codewiki/` minus `temp/`, requires the `index.html` viewer) to Pages; the starter caller runs it when `docs/codewiki/metadata.json` exists. Caller grants `contents: read`, `pages: write`, `id-token: write`; Pages enablement/visibility is `.github-private` Terraform's. See [`docs/reusable-workflows/codewiki-pages.md`](docs/reusable-workflows/codewiki-pages.md) |
@@ -80,7 +87,10 @@ preset are retired (standards v2 flag day, 2026-10-31).
 | `bump-brew.yml` | Bumps a `:git`-strategy Homebrew formula in `homebrew-tap` to the **release tag that triggered the caller** — rewrites the top-level source `tag:` + `revision:` and inserts/updates `version` (no tarball/sha256, since `:git` formulae build from source) |
 
 `bootstrap-test-gate.yml`, `copilot-setup-steps.yml` and `workflow-validation.yml` are this repo's own
-ops, not reusables: the bootstrap gate runs `tests/` and reports the `test-gate` context;
+ops, not reusables: the bootstrap gate runs `tests/` and the dependency review and reports
+`bootstrap-test-gate`, which `.github-private` requires with `validate` (`just check`). Keep
+both names unique among this repository's pull-request checks: its own skipped runs of the
+injected workflows report `test-gate`, `dependency-review` and their other job names;
 `copilot-setup-steps` pins Copilot to a hosted runner because this repo is public.
 
 `bump-brew.yml` is invoked from a consumer's **release/tag workflow**, not from `standards.yml` (the Go/Swift CLIs that ship a `:git` formula in the tap call it on release). Push auth: preferred is the **rubio-tap-push App** — callers use `secrets: inherit` and the reusable mints a per-run token (contents:write, scoped to the tap repo) from the `TAP_PUSH_APP_ID`/`TAP_PUSH_APP_PRIVATE_KEY` org secrets. A caller that does not pass them fails fast with an explicit error. **Filename ≠ display name** — the file is `bump-brew.yml` (renamed from `bump-homebrew-git`) but its internal `name:` still reads `bump-homebrew-git (reusable)`; `uses:` the *path* `…/bump-brew.yml@main`.
@@ -119,6 +129,7 @@ release for this repository. Recover regressions through reviewed reverts.
   | `medium` | `linux-x64-medium` | `ubuntu-latest` | multi-GiB work without Docker |
   | `docker` | `linux-x64-large` | `ubuntu-latest` | x64 Docker/Compose/builds |
   | `image` | `linux-x64-image` | `linux-x64-image` (self-only) | Build Service client jobs (Dev Container Images) |
+  | `imagexl` | `linux-x64-imagexl` | `linux-x64-imagexl` (self-only) | App Image builds that set `heavy-build`: at most two at a time |
   | `kvm` | `linux-x64-large` | `ubuntu-latest` | nested x86 virtualization |
   | `arm` | `linux-arm64` | `ubuntu-24.04-arm` | ARM builds, VMs, Playwright |
   | `macos` | `macos-arm64` | `macos-26` | Xcode and signing |
@@ -145,8 +156,9 @@ release for this repository. Recover regressions through reviewed reverts.
 - **`default.json`** is the **org-wide shared preset**. Every consumer's `renovate.json` does
   `extends: ["github>Rubio-Enterprises/.github"]`, which resolves to this file — so editing it
   changes Renovate behavior across onboarded consumers. The shared preset schedules
-  ordinary update branches for weekends in `America/Chicago`; package-specific
-  rules may have narrower schedules. Security vulnerability alert PRs retain
+  ordinary update branches for weekends in `America/Chicago` (`schedule:weekends`); during the
+  temporary backlog drain below, that preset is removed and branches open at any time.
+  Package-specific rules may have narrower schedules. Security vulnerability alert PRs retain
   Renovate's immediate default. Key rules: the built-in **`mise` manager is on** (runtime pins in a
   repository's `image/mise.toml` are repository-owned; the check-tool pins live in the Standards Package);
   the **`copier` manager is off** (Copier is retired); **`github-actions` manager disabled for the
@@ -167,7 +179,7 @@ release for this repository. Recover regressions through reviewed reverts.
 
   - **Majors** as classified by Renovate, including updates from 0.x classified as major.
     The final rule makes them drafts and limits them to one concurrent branch and PR against
-    the shared Renovate backlog. They keep the weekend schedule; closing one declines that
+    the shared Renovate backlog. They follow the shared schedule; closing one declines that
     version. The TypeScript 7 cap still suppresses that migration below 7 while peers are
     incompatible; a major draft alone would not suppress it.
   - **Language feature versions:** Python minor updates in mise, asdf, `.python-version`,
@@ -177,11 +189,25 @@ release for this repository. Recover regressions through reviewed reverts.
   - **Undated third-party images:** non-Docker-Hub registry updates and third-party Docker
     Hub digest and `pinDigest` updates need a person, because the seven-day wait cannot age
     an update without a date. Docker Official Image digests and org-owned GHCR images keep
-    their existing exceptions. An update that does carry a date still waits its seven days.
+    their existing exceptions. An update that does carry a date still waits its seven days,
+    except a Docker Official Image `digest` update: Renovate dates it by its tag's newest
+    push, so a tag rebuilt more often than weekly never aged, and it skips the wait.
+    The central runner ages non-Docker-Hub tags itself: it offers Renovate only tags it
+    first saw at least seven days ago and marks those minor and patch updates with
+    `<!-- renovate-release-age:` in `prBodyNotes`. The rule after the undated rule re-arms
+    automerge only for marked updates. The runner also marks a digest or `pinDigest`
+    update of these images and of third-party Docker Hub images when it first saw the
+    tag on that digest at least seven days ago; the rule after the Docker Hub digest rules
+    re-arms those. Keep the marker prefix equal to `.github-private`'s
+    `.github/scripts/renovate-release-age.py`. Unmarked updates and majors keep the
+    posture above.
 
   Stable and pre-1.0 minor, patch, pin, digest and `pinDigest` updates use Renovate-side
   automerge after the applicable release-age checks and green CI. The seven-day default and
-  existing age exemptions stay in place. Every ordinary `pin` update skips the wait: a pin
+  existing age exemptions stay in place. The first package rule restates the seven days for
+  every package: `config:best-practices` extends Renovate's `security:minimumReleaseAgeNpm`,
+  whose rules (3 days for npm, none for npm `bump` updates) would otherwise beat the
+  top-level setting. Keep it first, so only the exemptions after it shorten the wait. Every ordinary `pin` update skips the wait: a pin
   writes the version the range already allows, usually the one the lock already resolves,
   so it adopts no new release, and Renovate gives it no timestamp
   ([renovatebot/renovate#40288](https://github.com/renovatebot/renovate/issues/40288)), so
@@ -191,6 +217,20 @@ release for this repository. Recover regressions through reviewed reverts.
   Keep both automerge rules before the language and image holds and the major draft rule
   last, so grouping and fast lanes cannot re-arm a hold. The Dependency Dashboard shows
   the backlog and does not require approval. Disabled updates are not held PRs.
+
+  **Updates that wait for a person sort last.** The second-to-last rule gives every
+  non-major update whose `automerge` is still off a `prPriority` of -1. Renovate sorts a
+  repository's branches by `prPriority` before update type and title, and creates them in
+  that order until a concurrency or hourly limit stops it, so updates that merge by
+  themselves take free slots first (owner's decision of 2026-12-01; on that day four of the
+  five open slots in mac-dev-playbook waited for a person). Its JSONata reads the value the
+  rules above left, so it covers every hold in the preset; `matchUpdateTypes` keeps it out
+  of the passes that run before the update type is known. A repository whose own
+  `renovate.json` turns `automerge` off must repeat the rule as the last of its own
+  `packageRules`, because those apply after the preset (mac-dev-playbook does). Majors keep
+  priority 0 and their own limit of one: they still open only when no other Renovate PR is
+  open, and in an otherwise empty repository they now sort ahead of the person-merge
+  updates. Open PRs keep their slots until merged or closed.
 
   The first two `customManager`s track the
   `# renovate: … jdx/mise` workflow `MISE_VERSION:` cold fallback and
@@ -247,6 +287,15 @@ release for this repository. Recover regressions through reviewed reverts.
     `$exists(groupName) = false` never matched and each update opened its own PR.
     Later local groups (GitHub Actions, tool runtime dependencies and first-party tool pins)
     set both name and slug so their safer coupled-update boundaries remain authoritative.
+  - **Docker image groups take only updates that merge by themselves.** Stable and pre-1.0
+    docker minor, patch and digest updates share one rolling branch each per repository.
+    Renovate automerges a branch only when every upgrade in it has automerge on, so one held
+    image would hold the group. Their guard adds `automerge = true`, and the two rules sit
+    after every image hold and re-arm and before the prPriority and held rules, so they read
+    the final preset decision. A repository's own rules run after the preset: a repository
+    that turns automerge off for an image must also clear `groupName` and `groupSlug` as the
+    last of its own `packageRules` (mac-dev-playbook does). `pinDigest` updates never join:
+    Renovate's own `pinDigest` defaults put them in Pin Dependencies between rule passes.
 
   Tool runtime updates to `rubio-cli-kit` or `typer` use `fix(deps)` so release-please
   cuts a tool release. Group related non-major updates: a kit release can raise its Typer
@@ -273,7 +322,11 @@ release for this repository. Recover regressions through reviewed reverts.
 
   **The per-repository admission limits are `commitHourlyLimit: 1`, `prHourlyLimit: 1`,
   `prConcurrentLimit: 5`, and `branchConcurrentLimit: 5`.** A temporary backlog drain raises
-  both hourly limits to 5; revert them to 1 once the drain ends. The hourly commit limit is the direct
+  both hourly limits to 5 and removes `schedule:weekends` so branches open every day. End it
+  once the Dependency Dashboards' Awaiting Schedule and Rate-Limited entries total below about
+  20, not counting weekly lock file maintenance or the "Create all rate-limited PRs at once"
+  button (owner's decision of 2026-12-02; the mark was about 100 before): revert both hourly
+  limits to 1 and restore `schedule:weekends`, with their tests. The hourly commit limit is the direct
   consumer-CI guard because it counts both new branch pushes and automatic rebases; the PR limit
   separately bounds new PR admission. The concurrent limits bound future ordinary branch/PR
   population but do not close the existing backlog. All four are per repository, not org-wide.

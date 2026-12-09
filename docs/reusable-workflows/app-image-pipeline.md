@@ -13,8 +13,8 @@ by digest, in the same package.
 
 | Tier | Job | Runs on | Holds | What it checks |
 | --- | --- | --- | --- | --- |
-| Build | `build` (the [builder](app-image.md)) | image Scale Set | OIDC token, GHCR write | One candidate on the Build Service (amd64). Attestations (SLSA provenance, SBOM) when the run will publish |
-| **T1** structure | inside `build` | image Scale Set | staging credential only | Non-root `USER`; a `HEALTHCHECK` when the image is a server; the `source` and `revision` labels; a secret scan of layers and configuration; a vulnerability report. It reads the staged image **before anything reaches GHCR**: a failing image is never pushed |
+| Build | `build` (the [builder](app-image.md)) | image Scale Set, or the heavy one with [`heavy-build`](#heavy-builds) | OIDC token, GHCR write | One candidate on the Build Service (amd64). Attestations (SLSA provenance, SBOM) when the run will publish |
+| **T1** structure | inside `build` | the `build` job's runner | staging credential only | Non-root `USER`; a `HEALTHCHECK` when the image is a server; the `source` and `revision` labels; a secret scan of layers and configuration; a vulnerability report. It reads the staged image **before anything reaches GHCR**: a failing image is never pushed |
 | **T2** smoke | `smoke` | `docker` route (`linux-x64-large`) | `contents: read` and `packages: read`; a checkout only when `smoke-files` is set, and nothing from it runs | A server starts and reports healthy, and no process runs as root. A command-line tool runs its `smoke-command` and exits 0 |
 | **T3** functional | `test` | `docker` route | `contents: read`, `packages: read` | `just test-image`, with `IMAGE` set to the candidate (`image@digest`) |
 | Promote | `promote` (the builder's promote job) | small route | GHCR write, no OIDC token | `imagetools create` of the tested digest under the final tags |
@@ -73,6 +73,7 @@ even if the job is skipped. Inside the pipeline only `build` and `promote` ask f
 | `block-vulnerabilities` | Fail on a fixable CRITICAL |
 | `ignore-paths` | Shell patterns, one per line; a pull request whose every change matches skips the image jobs. Default `*.md`, `docs/*`, `LICENSE` (`*` also matches a slash) |
 | `arch` | `amd64` (default, the Build Service) or `arm64` (native build, below) |
+| `heavy-build` | Build on the heavy image pool, which runs at most two builds at a time. Set it when the build's steps hold more than about 1.5 GiB in BuildKit ([below](#heavy-builds)). Default `false` |
 | `context`, `file`, `target`, `build-args` | The build. `build-args` may carry the version a release image bakes in: the candidate is built in the publishing run |
 | `ref`, `submodules`, `timeout-minutes`, `test-timeout-minutes` | As named |
 
@@ -102,6 +103,27 @@ Gate does.
 `bin/test-image.sh` runs the candidate against its fakes. Its recipe dispatches
 through Compose, and the repository passes `IMAGE` and `IMAGE_NAME` into its dev
 service. Repositories whose image tests use Docker mount the host socket there.
+
+## Heavy builds
+
+Every amd64 build runs on the Build Service's one BuildKit daemon, and its memory limit covers all the builds
+running at that moment. Several memory-heavy builds overlapping on the image pool have exceeded it, which kills
+the daemon. `heavy-build: true` sends the `build` job to the heavy image Scale Set instead (`RUNNERS.imagexl`,
+falling back to `linux-x64-imagexl`, with no hosted fallback), which runs **at most two builds at a time**.
+
+Set it for an image whose build steps hold more than about 1.5 GiB in BuildKit, such as a large compile or
+bundle step. Leave it off otherwise: a build there waits for one of two slots, and an ordinary build gains
+nothing from it.
+
+```yaml
+    uses: Rubio-Enterprises/.github/.github/workflows/app-image-pipeline.yml@main
+    with:
+      heavy-build: true
+```
+
+Only the `build` job moves: the smoke, test and promote jobs keep their routes, and the same builder, checks
+and certificate apply. With the default every job runs where it did before the input existed. The input does
+nothing for `arch: arm64`, which does not use the Build Service.
 
 ## arm64
 

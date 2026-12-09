@@ -98,6 +98,13 @@ name: app image pipeline (reusable)
         description: Build job timeout, queue time excluded
         type: number
         default: 45
+      heavy-build:
+        description: >-
+          Build on the heavy image pool (linux-x64-imagexl), which runs at most two builds at a time, instead of the image pool.
+          Set it for a build whose steps hold more than about 1.5 GiB in BuildKit. Leave it off otherwise: a build there waits for
+          one of two slots. amd64 only: an arm64 build does not use the Build Service
+        type: boolean
+        default: false
       test-timeout-minutes:
         description: Timeout of the smoke and test jobs, queue time excluded
         type: number
@@ -185,6 +192,7 @@ jobs:
       ref: ${{ inputs.ref }}
       submodules: ${{ inputs.submodules }}
       timeout-minutes: ${{ inputs.timeout-minutes }}
+      heavy-build: ${{ inputs.heavy-build }}
 
   # The arm64 candidate: the Build Service is amd64, so the image builds natively on the arm pool, with no emulation. Only
   # the Dockerfile's own steps run in the daemon; no repository task runs in this job
@@ -298,9 +306,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Set up Node
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
-          node-version: "24.22.3"
+          node-version: "26.14.0"
           package-manager-cache: false
       - name: Install the registry client tools
         uses: Rubio-Enterprises/.github/actions/build-service@main

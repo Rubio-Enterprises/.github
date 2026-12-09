@@ -49,9 +49,13 @@ zstd level 9, no attestations, and no standards package secret.
 
 Each repository pins the Base Image in its Dockerfile's first `FROM`
 (`ghcr.io/rubio-enterprises/base:main@sha256:…`) and the runner image in
-`COPY --from`. In a repository's weekend window (America/Chicago), Renovate opens
-one grouped pull request that moves both digests, and merges it on a later run
-once the Checks pass. The rule is `default.json` in this repository. A new
+`COPY --from`. Renovate opens one grouped pull request that moves both digests,
+and merges it on a later run once the Checks pass; a repository is usually less
+than a day behind `:main`. While the shared preset's `schedule:weekends` is on,
+the pull request opens only in the repository's weekend window (America/Chicago)
+and a repository can be up to a week behind;
+[.github#618](https://github.com/Rubio-Enterprises/.github/pull/618) lifted that schedule for a
+backlog drain. The rule is `default.json` in this repository. A new
 repository starts unpinned (`starter/Dockerfile` stays `:main`) until its first
 Renovate pull request. Publishing a new base does not trigger a repository build,
 and no build waits for one: a repository's CI Image changes base only when its

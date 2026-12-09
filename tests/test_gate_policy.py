@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -45,6 +46,31 @@ def test_invalid_concern_policy_fails_closed(tmp_path, text, mode):
     assert result.returncode != 0
     assert '::error::invalid .github/standards.toml' in result.stderr
     assert output == {}
+
+
+@pytest.mark.parametrize(('text', 'printed'), [
+    (None, ''),
+    ('[test-gate.test]\noff = "tracked"', ''),
+    ('[test-gate]\noff = "documentation only"', 'documentation only'),
+    ('[test-gate]\noff = """documentation\n   only """', 'documentation only'),
+])
+def test_opt_out_reason_prints_the_whole_gate_reason_on_one_line(tmp_path, text, printed):
+    scripts(tmp_path)
+    if text is not None:
+        policy(tmp_path, text)
+    result = subprocess.run([sys.executable, str(READER), '--opt-out-reason'], cwd=tmp_path,
+                            capture_output=True, text=True, env={k: v for k, v in os.environ.items()
+                                                                 if k != 'GITHUB_OUTPUT'})
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == f'{printed}\n'
+
+
+def test_opt_out_reason_fails_closed_on_an_invalid_policy(tmp_path):
+    policy(tmp_path, '[test-gate]\noff = ""')
+    result = subprocess.run([sys.executable, str(READER), '--opt-out-reason'], cwd=tmp_path,
+                            capture_output=True, text=True)
+    assert result.returncode != 0
+    assert '::error::invalid .github/standards.toml' in result.stderr
 
 
 @pytest.mark.parametrize('concern', ['test', 'typecheck', 'test-e2e', 'package'])
@@ -107,7 +133,8 @@ def test_macos_policy_uses_provisioned_python_for_both_reads():
     steps = WORKFLOW['jobs']['test-gate-macos']['steps']
     setup = step('Set up policy Python', 'test-gate-macos')
     assert setup['uses'].startswith('actions/setup-python@')
-    assert setup['with']['python-version'] == '3.13'
+    # A Python 3 pin (Renovate moves it), not a range or `3.x`
+    assert re.fullmatch(r'3\.\d+(\.\d+)?', setup['with']['python-version'])
     for name in ('Check Test Gate policy', 'Run Lifecycle Scripts'):
         reader = step(name, 'test-gate-macos')
         assert steps.index(setup) < steps.index(reader)

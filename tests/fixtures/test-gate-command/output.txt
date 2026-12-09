@@ -1,0 +1,8 @@
+== bin/test.sh
+running the suite
+== bin/typecheck.sh
+src/a.ts(3,1): error TS2304: Cannot find name 100%.
+test-gate: package is opted out: no packaged output yet
+test-gate: .proof/7.json: "c01 missing" (test, criterion 1): it is missing from reports/test
+test-gate: bin/typecheck.sh exited 2
+test-gate: failed (head); details in reports/test-gate.json
