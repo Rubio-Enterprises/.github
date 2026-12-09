@@ -142,8 +142,10 @@ this workflow does not restate them. fly-durable's rounds run the same command, 
 round and CI judge a pull request alike.
 
 After setup, the step `Find standards test-gate` asks the environment for
-`standards test-gate --help`. When that exits 0, `Run Lifecycle Scripts` makes one call
-and the call's exit status is the leg's result:
+`standards test-gate --help`. When that fails, the step prints its output, so a Docker,
+npm or mise fault shows in the log rather than passing for a base without the command. When it
+exits 0, `Run Lifecycle Scripts` makes one call and the call's exit status is the leg's
+result:
 
 | Leg | Call |
 | --- | --- |
@@ -152,8 +154,10 @@ and the call's exit status is the leg's result:
 | Linux leg of a macOS Shape | `just exec standards test-gate` |
 | macOS shape mode | `just --command env STANDARDS_PYTHON=<job Python> <package>/bin/standards test-gate` |
 
-The policy reader still writes `concerns`, `artifact-concerns` and `package`, so the
-artifact names do not change; `reports/test-gate.json` is in the `reports` artifact.
+The policy reader still writes `concerns` and `artifact-concerns`, so the artifact names
+do not change; `reports/test-gate.json` is in the `reports` artifact. The leg sets
+`package` only when that file gives `package` an exit code, so `dist/` is uploaded only
+once the script was attempted, as the `package` artifact below requires.
 The command writes plain text. Its output passes through `scripts/test-gate-annotate.py`,
 which groups each concern's output and shows the result's problems as error annotations
 and its Opt-outs as notices; the command's exit status still decides the leg.

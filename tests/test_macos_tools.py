@@ -218,6 +218,10 @@ def test_package_honors_base_release_and_uses_existing_npm_auth_form(provision, 
     assert [c['tool'] for c in mise] == ['mise'] * 3
 
 
+def test_provisioning_fetches_the_package_through_the_package_script():
+    assert 'bash "$GITHUB_ACTION_PATH/standards-package.sh"' in (ACTION / 'provision.sh').read_text()
+
+
 def test_package_script_unpacks_the_whole_package_for_the_named_base(provision, tmp_path):
     _, repo, _, runner = provision
     package = tmp_path / 'full/package'

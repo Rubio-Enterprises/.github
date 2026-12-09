@@ -1,6 +1,7 @@
 """The Test Gate's path through standards test-gate, its proof manifests and its fallback."""
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -100,6 +101,17 @@ def test_a_pull_request_head_checkout_compares_with_its_merge_base(tmp_path, job
 
 
 @pytest.mark.parametrize('job', [LINUX, MACOS])
+def test_a_merge_onto_a_newer_main_than_the_event_names_compares_with_its_first_parent(tmp_path, job):
+    # The event's base is main before the manifest main gained, which the pull request did not add
+    root = tmp_path / 'repository'
+    later, _ = pull_request(root, {}, {'files': {'.proof/146.json': MANIFEST}})
+    result, manifests = find(root, job, GITHUB_EVENT_NAME='pull_request',
+                             PULL_REQUEST_BASE=git(root, 'rev-parse', f'{later}^'))
+    assert result.returncode == 0, result.stderr
+    assert manifests == '.proof/146.json'
+
+
+@pytest.mark.parametrize('job', [LINUX, MACOS])
 def test_a_merge_group_passes_the_manifests_of_its_pull_requests(tmp_path, job):
     root = tmp_path / 'repository'
     base, _ = pull_request(root, {}, {'files': {'.proof/146.json': MANIFEST}})
@@ -133,23 +145,53 @@ def test_a_misnamed_manifest_fails_the_leg(tmp_path, name):
 
 
 @pytest.mark.parametrize('job', [LINUX, MACOS])
-def test_an_opted_out_gate_refuses_the_manifests_it_cannot_check(tmp_path, job):
+def test_a_misnamed_manifest_cannot_end_or_forge_the_error(tmp_path, job):
+    root = tmp_path / 'repository'
+    base, _ = pull_request(root, {}, {'files': {'.proof/1%0A::warning::forged.json': MANIFEST}})
+    result, _ = find(root, job, GITHUB_EVENT_NAME='pull_request', PULL_REQUEST_BASE=base)
+    assert result.returncode == 1
+    assert result.stdout.splitlines() == [
+        '::error::.proof/1%250A::warning::forged.json: a proof manifest is named .proof/<issue>.json']
+
+
+@pytest.mark.parametrize('job', [LINUX, MACOS])
+@pytest.mark.parametrize(('off', 'shown'), [
+    ('"""documentation\n  only"""', 'documentation only'),
+    ('"100%0A::warning::forged"', '100%250A::warning::forged'),
+])
+def test_an_opted_out_gate_refuses_the_manifests_it_cannot_check(tmp_path, job, off, shown):
     policy = tmp_path / '.github/standards.toml'
     policy.parent.mkdir()
-    policy.write_text('[test-gate]\noff = """documentation\n  only"""\n')
+    policy.write_text(f'[test-gate]\noff = {off}\n')
     result, _ = run_shell('Refuse proof manifests an opted-out Test Gate cannot check', tmp_path, job=job,
                           MANIFESTS='.proof/146.json .proof/150.json', CI_IMAGE='false')
     assert result.returncode == 1
     assert result.stdout.splitlines() == [
-        '::error::.proof/146.json cannot be checked: the Test Gate is opted out (documentation only)',
-        '::error::.proof/150.json cannot be checked: the Test Gate is opted out (documentation only)',
+        f'::error::.proof/146.json cannot be checked: the Test Gate is opted out ({shown})',
+        f'::error::.proof/150.json cannot be checked: the Test Gate is opted out ({shown})',
     ]
     refuse = step('Refuse proof manifests an opted-out Test Gate cannot check', job)
     assert refuse['if'] == "steps.policy.outputs.opted-out == 'true' && steps.manifests.outputs.manifests != ''"
 
 
+@pytest.mark.parametrize('job', [LINUX, MACOS])
+@pytest.mark.parametrize('name', ['Find proof manifests', 'Refuse proof manifests an opted-out Test Gate cannot check'])
+def test_the_workflows_own_errors_escape_as_the_annotator_does(job, name):
+    [function] = [line for line in step(name, job)['run'].splitlines() if line.lstrip().startswith('escape() {')]
+    text = '100% done\r\n::set-env name=X::y'
+    shown = subprocess.run(['bash', '-c', f'{function}\nescape "$1"', 'bash', text], check=True,
+                           capture_output=True, text=True).stdout
+    assert shown == runpy.run_path(str(ROOT / 'scripts/test-gate-annotate.py'))['escape'](text)
+
+
+FAILURE = 'Cannot connect to the Docker daemon'
+
+
 def fake(directory, name, code=0):
-    """A command that records its arguments and the variables the tests look at."""
+    """A command that records its arguments and the variables the tests look at.
+
+    A gate call writes FAKE_RESULT as reports/test-gate.json; a failing call says why on stderr.
+    """
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / name
     path.write_text(f'''#!{sys.executable}
@@ -159,10 +201,24 @@ with open(os.environ['CALLS'], 'a') as stream:
                              'STANDARDS_PYTHON': os.environ.get('STANDARDS_PYTHON'),
                              'JUST_EXPORT': os.environ.get('JUST_EXPORT'),
                              'PATH': os.environ['PATH']}}) + '\\n')
-sys.exit(int(os.environ.get('FAKE_EXIT', {code})))
+if '--help' not in sys.argv and 'FAKE_RESULT' in os.environ:
+    os.makedirs('reports', exist_ok=True)
+    with open('reports/test-gate.json', 'w') as stream:
+        stream.write(os.environ['FAKE_RESULT'])
+code = int(os.environ.get('FAKE_EXIT', {code}))
+if code:
+    print({FAILURE!r}, file=sys.stderr)
+sys.exit(code)
 ''')
     path.chmod(0o755)
     return path
+
+
+def shows_failure(stdout):
+    """The probe printed why it failed, so a Docker or mise fault does not pass for a base without it."""
+    lines = stdout.splitlines()
+    group = '::group::standards test-gate --help did not succeed'
+    return group in lines and lines[lines.index(group):lines.index(group) + 3] == [group, FAILURE, '::endgroup::']
 
 
 def calls(root):
@@ -190,6 +246,28 @@ def test_a_linux_leg_asks_its_repository_environment_for_the_command(tmp_path, i
     assert result.returncode == 0, result.stderr
     assert outputs(text) == {'available': 'true' if code == 0 else 'false'}
     assert [[c['command'], *c['args']] for c in calls(tmp_path)] == [call]
+    assert shows_failure(result.stdout) == bool(code)
+
+
+def concern(name, code):
+    status = {None: 'not-run', 0: 'passed'}.get(code, 'failed')
+    return {'name': name, 'status': status, 'exitCode': code, 'seconds': None if code is None else 1.0,
+            'optOut': None, 'junit': None}
+
+
+def gate_result(package):
+    """reports/test-gate.json; package's exitCode is null when an earlier failure stopped the command."""
+    first = concern('test', 1 if package is None else 0)
+    return json.dumps({'optOut': None, 'concerns': [first, concern('package', package)], 'problems': []})
+
+
+# The leg's exit status, then what the command wrote: package's exit code, or no result at all
+GATE_RESULTS = {
+    'package passed': (0, gate_result(0), 'true'),
+    'package failed': (1, gate_result(1), 'true'),
+    'package not run': (1, gate_result(None), None),
+    'no result': (2, None, None),
+}
 
 
 @pytest.mark.parametrize(('image', 'shape', 'prefix'), [
@@ -197,19 +275,37 @@ def test_a_linux_leg_asks_its_repository_environment_for_the_command(tmp_path, i
     ('false', '', ['just', 'exec', 'standards']),
     ('false', 'macos', ['just', 'exec', 'standards']),
 ])
-@pytest.mark.parametrize('code', [0, 1, 2])
-def test_the_command_decides_a_linux_leg_in_one_call(tmp_path, image, shape, prefix, code):
+@pytest.mark.parametrize('case', list(GATE_RESULTS))
+def test_the_command_decides_a_linux_leg_in_one_call(tmp_path, image, shape, prefix, case):
+    code, written, package = GATE_RESULTS[case]
     scripts(tmp_path)
     env = with_fakes(tmp_path, 'standards', 'just', code=code)
+    if written:
+        env['FAKE_RESULT'] = written
     result, text = run_shell('Run Lifecycle Scripts', tmp_path, CI_IMAGE=image, SHAPE=shape, GATE_COMMAND='true',
                              MANIFESTS='.proof/146.json .proof/150.json', **env)
     assert result.returncode == code, result.stderr
     assert [[c['command'], *c['args']] for c in calls(tmp_path)] == [
         [*prefix, 'test-gate', '--manifest', '.proof/146.json', '--manifest', '.proof/150.json']]
     assert not (tmp_path / 'ran').exists()
-    # The artifact names and the package upload stay as they were
+    # The artifact names stay as they were; dist/ is uploaded only once package ran
     assert outputs(text) == {'concerns': ' test test-e2e', 'artifact-concerns': '-'.join(CONCERNS),
-                             'package': 'true'}
+                             **({'package': package} if package else {})}
+
+
+def test_the_ci_images_python_annotates_and_reads_the_result_under_the_standards_config(tmp_path):
+    scripts(tmp_path)
+    env = with_fakes(tmp_path, 'standards')
+    python = tmp_path / 'fake/python3'
+    python.write_text('#!/bin/sh\n'
+                      'test "$MISE_OVERRIDE_CONFIG_FILENAMES" = /opt/standards/mise/standards.toml || exit 31\n'
+                      f'exec "{sys.executable}" "$@"\n')
+    python.chmod(0o755)
+    result, text = run_shell('Run Lifecycle Scripts', tmp_path, CI_IMAGE='true', GATE_COMMAND='true',
+                             FAKE_RESULT=gate_result(0), MISE_OVERRIDE_CONFIG_FILENAMES='/etc/mise/config.toml',
+                             **env)
+    assert result.returncode == 0, result.stderr
+    assert outputs(text)['package'] == 'true'
 
 
 @pytest.mark.parametrize('job', [LINUX, MACOS])
@@ -335,6 +431,8 @@ def test_a_macos_shape_fetches_the_package_its_dockerfile_names(tmp_path, with_c
     assert 'fixture-token' not in result.stdout + result.stderr
     if with_command:
         assert [(c['args'], c['STANDARDS_PYTHON']) for c in probe] == [(['test-gate', '--help'], sys.executable)]
+    assert shows_failure(result.stdout) == (with_command and code != 0)
+    assert (f'no executable {command}' in result.stdout.splitlines()) == (not with_command)
 
 
 def test_a_macos_shape_without_the_package_keeps_todays_gate(tmp_path):
@@ -358,8 +456,9 @@ def test_a_macos_release_candidate_runs_the_command_from_its_source(tmp_path):
     assert 'gate-source' in step('Select candidate base or native config', MACOS)['run']
 
 
-@pytest.mark.parametrize('code', [0, 1, 2])
-def test_the_command_decides_a_macos_shape_under_justs_exports(tmp_path, code):
+@pytest.mark.parametrize('case', list(GATE_RESULTS))
+def test_the_command_decides_a_macos_shape_under_justs_exports(tmp_path, case):
+    code, written, package = GATE_RESULTS[case]
     scripts(tmp_path)
     (tmp_path / 'bin/just').unlink()
     (tmp_path / 'justfile').write_text('export JUST_EXPORT := "from the justfile"\n\ntest:\n    bin/test.sh\n')
@@ -371,7 +470,8 @@ def test_the_command_decides_a_macos_shape_under_justs_exports(tmp_path, code):
     python.symlink_to(sys.executable)
     result, text = run_shell('Run Lifecycle Scripts', tmp_path, job=MACOS, MACOS_CONCERNS='', GATE_COMMAND='true',
                              STANDARDS_COMMAND=str(command), POLICY_PYTHON=str(python),
-                             MANIFESTS='.proof/146.json', CALLS=str(tmp_path / 'calls'))
+                             MANIFESTS='.proof/146.json', CALLS=str(tmp_path / 'calls'),
+                             **({'FAKE_RESULT': written} if written else {}))
     assert result.returncode == code, result.stderr
     [call] = calls(tmp_path)
     assert call['args'] == ['test-gate', '--manifest', '.proof/146.json']
@@ -380,7 +480,7 @@ def test_the_command_decides_a_macos_shape_under_justs_exports(tmp_path, code):
     assert str(python.parent) not in call['PATH'].split(':')
     assert not (tmp_path / 'ran').exists()
     assert outputs(text) == {'concerns': ' test test-e2e', 'artifact-concerns': '-'.join(CONCERNS),
-                             'package': 'true'}
+                             **({'package': package} if package else {})}
 
 
 @pytest.mark.parametrize('job', [LINUX, MACOS])
@@ -426,5 +526,4 @@ def test_the_annotator_comes_from_the_central_checkout_the_caller_chose(job):
     stage = step('Stage Test Gate policy reader', job)['run']
     assert 'cp .cache/central-test-gate/scripts/test-gate-annotate.py "$RUNNER_TEMP/test-gate-annotate.py"' in stage
     assert stage.index('test-gate-annotate.py') < stage.index('rm -rf .cache/central-test-gate')
-    assert 'bash "$GITHUB_ACTION_PATH/standards-package.sh"' in (ROOT / 'actions/macos-tools/provision.sh').read_text()
 

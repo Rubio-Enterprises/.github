@@ -190,13 +190,15 @@ jobs:
           elif [ "$GITHUB_EVENT_NAME" = merge_group ]; then
             base="$MERGE_GROUP_BASE"
           fi
+          # The annotator's escaping: % and line breaks would end or forge the command
+          escape() { local text="${1//\%/%25}"; text="${text//$'\r'/%0D}"; printf '%s' "${text//$'\n'/%0A}"; }
           manifests=
           if [ -n "$base" ]; then
             changed=$(git diff --name-only -M --diff-filter=AMR "$base" HEAD -- ':(glob).proof/*.json')
             while IFS= read -r manifest; do
               [ -n "$manifest" ] || continue
               if ! [[ "$manifest" =~ ^\.proof/[1-9][0-9]*\.json$ ]]; then
-                echo "::error::$manifest: a proof manifest is named .proof/<issue>.json"
+                echo "::error::$(escape "$manifest"): a proof manifest is named .proof/<issue>.json"
                 exit 1
               fi
               manifests="${manifests:+$manifests }$manifest"
@@ -212,9 +214,11 @@ jobs:
           if [ "${CI_IMAGE:-false}" = true ]; then
             export MISE_OVERRIDE_CONFIG_FILENAMES=/opt/standards/mise/standards.toml
           fi
+          # The annotator's escaping: % and line breaks would end or forge the command
+          escape() { local text="${1//\%/%25}"; text="${text//$'\r'/%0D}"; printf '%s' "${text//$'\n'/%0A}"; }
           reason=$(python3 "$RUNNER_TEMP/test-gate-policy.py" --opt-out-reason)
           for manifest in $MANIFESTS; do
-            echo "::error::$manifest cannot be checked: the Test Gate is opted out ($reason)"
+            echo "::error::$(escape "$manifest cannot be checked: the Test Gate is opted out ($reason)")"
           done
           exit 1
       - name: Check out central Docker preparation action
@@ -283,11 +287,16 @@ jobs:
         id: command
         if: steps.policy.outputs.opted-out != 'true'
         run: |
+          probe=(just exec standards test-gate --help)
+          if [ "${CI_IMAGE:-false}" = true ]; then probe=(standards test-gate --help); fi
           available=false
-          if [ "${CI_IMAGE:-false}" = true ]; then
-            if standards test-gate --help >/dev/null 2>&1; then available=true; fi
-          elif just exec standards test-gate --help >/dev/null 2>&1; then
+          if output=$("${probe[@]}" 2>&1); then
             available=true
+          else
+            # A Docker or mise failure must not pass for a base without the command
+            echo "::group::standards test-gate --help did not succeed"
+            printf '%s\n' "$output"
+            echo '::endgroup::'
           fi
           echo "available=$available" >> "$GITHUB_OUTPUT"
           echo "standards test-gate in the repository's environment: $available"
@@ -309,17 +318,22 @@ jobs:
           if [ "${GATE_COMMAND:-false}" = true ]; then
             set --
             for manifest in $MANIFESTS; do set -- "$@" --manifest "$manifest"; done
-            case " $selected " in *' package '*) echo 'package=true' >> "$GITHUB_OUTPUT" ;; esac
+            gate=(just exec standards test-gate)
+            python=(python3)
+            if [ "${CI_IMAGE:-false}" = true ]; then
+              gate=(standards test-gate)
+              python=(env MISE_OVERRIDE_CONFIG_FILENAMES=/opt/standards/mise/standards.toml python3)
+            fi
             # The annotator groups each concern's output and annotates the result; the
             # command's exit status decides the leg
             set -o pipefail
-            if [ "${CI_IMAGE:-false}" = true ]; then
-              standards test-gate "$@" 2>&1 \
-                | MISE_OVERRIDE_CONFIG_FILENAMES=/opt/standards/mise/standards.toml python3 "$RUNNER_TEMP/test-gate-annotate.py"
-            else
-              just exec standards test-gate "$@" 2>&1 | python3 "$RUNNER_TEMP/test-gate-annotate.py"
+            status=0
+            "${gate[@]}" "$@" 2>&1 | "${python[@]}" "$RUNNER_TEMP/test-gate-annotate.py" || status=$?
+            # As in the loop below, dist/ is package output only once bin/package.sh was attempted
+            if "${python[@]}" -c 'import json; raise SystemExit(not any(c["name"] == "package" and c["exitCode"] is not None for c in json.load(open("reports/test-gate.json"))["concerns"]))' 2>/dev/null; then
+              echo 'package=true' >> "$GITHUB_OUTPUT"
             fi
-            exit 0
+            exit "$status"
           fi
           for manifest in $MANIFESTS; do
             echo "::error::$manifest needs standards test-gate, which this repository's base image does not have yet; merge the base image update first"
@@ -473,13 +487,15 @@ jobs:
           elif [ "$GITHUB_EVENT_NAME" = merge_group ]; then
             base="$MERGE_GROUP_BASE"
           fi
+          # The annotator's escaping: % and line breaks would end or forge the command
+          escape() { local text="${1//\%/%25}"; text="${text//$'\r'/%0D}"; printf '%s' "${text//$'\n'/%0A}"; }
           manifests=
           if [ -n "$base" ]; then
             changed=$(git diff --name-only -M --diff-filter=AMR "$base" HEAD -- ':(glob).proof/*.json')
             while IFS= read -r manifest; do
               [ -n "$manifest" ] || continue
               if ! [[ "$manifest" =~ ^\.proof/[1-9][0-9]*\.json$ ]]; then
-                echo "::error::$manifest: a proof manifest is named .proof/<issue>.json"
+                echo "::error::$(escape "$manifest"): a proof manifest is named .proof/<issue>.json"
                 exit 1
               fi
               manifests="${manifests:+$manifests }$manifest"
@@ -493,9 +509,11 @@ jobs:
           MANIFESTS: ${{ steps.manifests.outputs.manifests }}
           POLICY_PYTHON: ${{ steps.policy-python.outputs.python-path }}
         run: |
+          # The annotator's escaping: % and line breaks would end or forge the command
+          escape() { local text="${1//\%/%25}"; text="${text//$'\r'/%0D}"; printf '%s' "${text//$'\n'/%0A}"; }
           reason=$("$POLICY_PYTHON" "$RUNNER_TEMP/test-gate-policy.py" --opt-out-reason)
           for manifest in $MANIFESTS; do
-            echo "::error::$manifest cannot be checked: the Test Gate is opted out ($reason)"
+            echo "::error::$(escape "$manifest cannot be checked: the Test Gate is opted out ($reason)")"
           done
           exit 1
       - name: Download candidate base and source for qualification
@@ -577,9 +595,15 @@ jobs:
             bash "$RUNNER_TEMP/standards-package.sh" "$package" || echo '::notice::the standards package could not be fetched'
           fi
           available=false
-          if [ -x "$package/bin/standards" ] \
-            && STANDARDS_PYTHON="$POLICY_PYTHON" "$package/bin/standards" test-gate --help >/dev/null 2>&1; then
+          if [ ! -x "$package/bin/standards" ]; then
+            echo "no executable $package/bin/standards"
+          elif output=$(STANDARDS_PYTHON="$POLICY_PYTHON" "$package/bin/standards" test-gate --help 2>&1); then
             available=true
+          else
+            # An npm or mise failure must not pass for a package without the command
+            echo "::group::standards test-gate --help did not succeed"
+            printf '%s\n' "$output"
+            echo '::endgroup::'
           fi
           echo "available=$available" >> "$GITHUB_OUTPUT"
           echo "command=$package/bin/standards" >> "$GITHUB_OUTPUT"
@@ -602,14 +626,18 @@ jobs:
           if [ "${GATE_COMMAND:-false}" = true ]; then
             set --
             for manifest in $MANIFESTS; do set -- "$@" --manifest "$manifest"; done
-            case " $selected " in *' package '*) echo 'package=true' >> "$GITHUB_OUTPUT" ;; esac
             # just's exports reach the concerns as they do through `just <concern>`, and the
             # job's own Python runs the command without joining the concerns' PATH. The
             # annotator groups each concern's output; the command's exit status decides the leg
             set -o pipefail
+            status=0
             just --command env STANDARDS_PYTHON="$POLICY_PYTHON" "$STANDARDS_COMMAND" test-gate "$@" 2>&1 \
-              | "$POLICY_PYTHON" "$RUNNER_TEMP/test-gate-annotate.py"
-            exit 0
+              | "$POLICY_PYTHON" "$RUNNER_TEMP/test-gate-annotate.py" || status=$?
+            # As in the loop below, dist/ is package output only once bin/package.sh was attempted
+            if "$POLICY_PYTHON" -c 'import json; raise SystemExit(not any(c["name"] == "package" and c["exitCode"] is not None for c in json.load(open("reports/test-gate.json"))["concerns"]))' 2>/dev/null; then
+              echo 'package=true' >> "$GITHUB_OUTPUT"
+            fi
+            exit "$status"
           fi
           for manifest in $MANIFESTS; do
             echo "::error::$manifest needs standards test-gate, which this repository's base image does not have yet; merge the base image update first"

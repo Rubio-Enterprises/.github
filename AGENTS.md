@@ -55,7 +55,9 @@ requires the workflow identity; the required result stays `test-gate`, aggregati
 or runs declared `ci-test-macos` concerns directly. Where the repository's base has
 `standards test-gate`, one call of it decides a leg and checks the proof manifests
 the pull request adds or changes; otherwise the leg keeps its own selection loop and
-fails on any manifest. The command's rules live in standards'
+fails on any manifest. A macOS Shape takes the command from the standards package its
+Dockerfile names: the newest npm release when the Dockerfile says `main`, whatever digest
+it pins. The command's rules live in standards'
 [`docs/test-gate.md`](https://github.com/Rubio-Enterprises/standards/blob/main/docs/test-gate.md),
 not here. Repositories keep only exception
 reasons in `.github/standards.toml`. `bootstrap-test-gate.yml` independently tests this source repo.
