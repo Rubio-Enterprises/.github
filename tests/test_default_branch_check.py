@@ -86,7 +86,7 @@ def test_production_test_gate_no_qualification_no_retry():
     assert wf['on']['workflow_call']['inputs']['central-ref']['default'] == 'main'
     assert wf['permissions'] == LOOKUP
     call = wf['jobs']['test-gate-execution']
-    assert call['permissions'] == READ
+    assert call['permissions'] == LOOKUP
     assert call['uses'] == 'Rubio-Enterprises/.github/.github/workflows/test-gate.yml@main'
     assert 'with' not in call
     assert wf['jobs']['test-gate-main']['name'] == 'test-gate-main / test-gate'
@@ -111,12 +111,14 @@ def test_nested_permissions_fit_both_starter_callers_without_inherited_secrets()
             for scope, value in permissions.items():
                 assert level[value] <= level[grants.get(scope, 'none')], (scope, permissions, grants)
 
+        # A called workflow's own permissions are only its jobs' default: a job may ask for more,
+        # up to what the caller granted (app-image-pipeline.yml's jobs do)
         def visit(name, grants):
             wf = workflow(name)
             subset(wf.get('permissions', grants), grants)
-            grants = wf.get('permissions', grants)
+            defaults = wf.get('permissions', grants)
             for job in wf['jobs'].values():
-                permissions = job.get('permissions', grants)
+                permissions = job.get('permissions', defaults)
                 subset(permissions, grants)
                 assert 'secrets' not in job
                 if 'uses' in job:

@@ -383,7 +383,9 @@ jobs:
     if: >-
       ${{ !cancelled() && (needs.evidence.result != 'success' ||
       needs.evidence.outputs.runs == '{}' || needs.evidence.outputs.runs == '') }}
+    # GitHub checks nested grants even for skipped jobs: the Test Gate's pull-request image job reads Actions runs
     permissions:
+      actions: read
       contents: read
       packages: read
     uses: Rubio-Enterprises/.github/.github/workflows/test-gate.yml@main
