@@ -6,6 +6,26 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = ROOT / ".github/ISSUE_TEMPLATE"
 FORM_PATHS = sorted(path for path in TEMPLATES.glob("*.yml") if path.name != "config.yml")
+PROPOSAL_FIELDS = [
+    ("problem", "Problem", "textarea", True),
+    ("outcome", "Outcome", "textarea", True),
+    ("boundaries", "Boundaries", "textarea", False),
+    ("open-questions", "Open questions", "textarea", False),
+]
+INTENT_FIELDS = {
+    "bug.yml": [
+        ("description", "Description", "textarea", True),
+        ("steps", "Steps", "textarea", True),
+        ("expected", "Expected behavior", "textarea", True),
+        ("actual", "Actual behavior", "textarea", True),
+        ("version", "Version / commit", "input", True),
+        ("environment", "Environment", "textarea", True),
+        ("reproduction", "Reproduction", "textarea", False),
+    ],
+    "enhancement.yml": PROPOSAL_FIELDS,
+    "refactoring.yml": PROPOSAL_FIELDS,
+    "task.yml": PROPOSAL_FIELDS,
+}
 
 
 class IssueFormPathTests(unittest.TestCase):
@@ -51,6 +71,23 @@ class IssueFormStructureTests(unittest.TestCase):
                         self.assertRegex(field["id"], r"^[a-zA-Z0-9_-]+\Z")
                         self.assertTrue(field["attributes"]["label"].strip())
                         self.assertIsInstance(field["validations"]["required"], bool)
+
+    def test_forms_ask_only_for_the_intent_sections_of_the_issue_contract(self):
+        self.assertEqual(set(self.forms), set(INTENT_FIELDS))
+        for name, form in self.forms.items():
+            with self.subTest(form=name):
+                self.assertEqual(form["labels"], ["intent:draft"])
+                fields = [
+                    (
+                        field["id"],
+                        field["attributes"]["label"],
+                        field["type"],
+                        field["validations"]["required"],
+                    )
+                    for field in form["body"]
+                    if field["type"] != "markdown"
+                ]
+                self.assertEqual(fields, INTENT_FIELDS[name])
 
     def test_examples_are_placeholders_not_answers_or_attestations(self):
         for name, form in self.forms.items():

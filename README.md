@@ -86,17 +86,24 @@ The canonical organization defaults live in [`.github/ISSUE_TEMPLATE/`](.github/
 
 Every form starts with only `intent:draft`; kind labels and Stage fields are not
 assigned. Enhancement, Refactoring and Task capture the Intent: what is asked and
-why. Their fields, in order, are Problem and Outcome (required), then Constraints,
-Open questions and References (optional). Constraints name what must not change
-and limits on any solution; "None" is valid. Open questions belong only when an
-answer would change the Outcome, scope or a constraint, or when the asker wants
-to be asked about a decision. Leaving them empty is normal. References are
-context, never required reading, and must be sources readers can open.
+why. Their fields, in order, are Problem and Outcome (required), then Boundaries
+and Open questions (optional). Boundaries holds "Must hold:" lines for what the
+change must not break or change, and "Not in this issue:" lines for what it
+leaves out. Open questions belong only when an answer would change the Outcome or
+the Boundaries; leaving them empty is normal. Links go in the text where they are
+used, to sources readers can open.
 
-Decisions, scope and acceptance criteria are added later in Refinement; filing
-does not mean approval. Bug intake stays diagnostic: a complete reproduction is
-optional at filing, but needed before unattended implementation. Examples are
-placeholders, not prefilled answers.
+The Bug form's fields, in order, are Description, Steps, Expected behavior,
+Actual behavior, Version / commit and Environment (required), then Reproduction
+(optional). Actual behavior holds sanitized output or screenshots too. Bug intake
+stays diagnostic: a complete reproduction is optional at filing, but needed
+before unattended implementation.
+
+Acceptance criteria are added later, in refinement; filing does not mean
+approval. Examples are placeholders, not prefilled answers. Each form's type,
+labels and fields match the `forms` that standards generates from its
+[issue contract](https://github.com/Rubio-Enterprises/standards/blob/main/docs/issue-labels.md),
+which `.github-private`'s daily Issue pipeline drift check compares.
 
 Repositories without local issue templates inherit the complete set from this
 public `.github` repository's default branch. Any local issue template or
