@@ -54,7 +54,8 @@ requires the workflow identity; the required result stays `test-gate`, aggregati
 `test-gate-linux` and `test-gate-macos`, plus the pull-request `image` job, which waits for the
 repository's own image.yml run (`scripts/test-gate-image.py`): a ruleset workflow cannot call that file.
 Every workflow_call caller grants `actions: read` for it. The macOS job preserves shape-mode coverage
-or runs declared `ci-test-macos` concerns directly. Where the repository's base has
+or runs declared `ci-test-macos` concerns directly; the Linux job skips those also in
+`ci-test-macos-only`. Where the repository's base has
 `standards test-gate`, one call of it decides a leg and checks the proof manifests
 the pull request adds or changes; otherwise the leg keeps its own selection loop and
 fails on any manifest. A macOS Shape takes the command from the standards package its

@@ -45,7 +45,14 @@ the properties API. Non-array declarations or unknown values fail; so does a
 non-empty declaration when the effective test platform is already macOS.
 Duplicates are removed and concerns use the canonical order above. A macOS shape
 with a Linux `ci-test-route` override may declare a leg. Other routes ignore this
-property. The Linux concern list does not change.
+property.
+
+`ci-test-macos-only`, a multi-select of the same concerns, lists declared macOS
+concerns that the Test Gate's Linux leg skips, such as a Swift `package`. Absent,
+null, empty-string and empty-array values skip nothing, and missing event keys
+trigger the properties API. Every value must also be in `ci-test-macos`, so the
+concern still runs on macOS; anything else fails, including any value when the
+effective test platform is macOS. Other routes ignore this property.
 
 The separate `macos-runner` always uses hosted `["macos-26"]` for public
 repositories. Private repositories use `RUNNERS.macos` or the same hosted fallback.
@@ -77,6 +84,7 @@ Outputs:
   and only when opted in and about to select a CI Image. Other calls return
   `not-checked`.
 - `macos-concerns`: space-separated declared concerns in canonical order; empty on non-test routes or without a declaration.
+- `macos-only-concerns`: the `ci-test-macos-only` subset in canonical order, for the Linux Test Gate leg to skip; empty on non-test routes or without a declaration.
 - `macos-runner`: JSON label array for the Test Gate's macOS job, independent of the Linux runner.
 
 ## CI Image routing and fallback

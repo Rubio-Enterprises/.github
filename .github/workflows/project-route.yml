@@ -24,6 +24,9 @@ name: project route (reusable)
       macos-concerns:
         description: "Declared macOS concerns in canonical order; empty when none"
         value: ${{ jobs.route.outputs.macos-concerns }}
+      macos-only-concerns:
+        description: "Declared macOS concerns the Linux Test Gate leg skips, in canonical order; empty when none"
+        value: ${{ jobs.route.outputs.macos-only-concerns }}
       macos-runner:
         description: "JSON labels for macOS Test Gate execution"
         value: ${{ jobs.route.outputs.macos-runner }}
@@ -48,6 +51,7 @@ jobs:
       ci-image: ${{ steps.route.outputs.ci-image }}
       image-inputs: ${{ steps.route.outputs.image-inputs }}
       macos-concerns: ${{ steps.route.outputs.macos-concerns }}
+      macos-only-concerns: ${{ steps.route.outputs.macos-only-concerns }}
       macos-runner: ${{ steps.route.outputs.macos-runner }}
     steps:
       - id: route
@@ -76,13 +80,14 @@ jobs:
             const testRoute = route === 'test';
             const inspectImageInputs = process.env.INSPECT_IMAGE_INPUTS === 'true' && ['linux', 'test'].includes(route);
             let macosConcerns = [];
+            let macosOnly = [];
             let platform = route === 'macos' ? 'macos' : 'linux';
             let shape = '';
             if (['auto', 'linux', 'test'].includes(route)) {
               // A re-run replays the original event, so its property snapshot can be stale
               let properties = context.runAttempt > 1 ? null : context.payload.repository?.custom_properties;
               if (!properties || !Object.hasOwn(properties, 'ci-platform') || !Object.hasOwn(properties, 'ci-size')
-                  || (testRoute && (!Object.hasOwn(properties, 'ci-test-route') || !Object.hasOwn(properties, 'ci-test-macos')))) {
+                  || (testRoute && ['ci-test-route', 'ci-test-macos', 'ci-test-macos-only'].some(name => !Object.hasOwn(properties, name)))) {
                 const { data } = await github.request('GET /repos/{owner}/{repo}/properties/values', context.repo);
                 properties = Object.fromEntries(data.map(({ property_name, value }) => [property_name, value]));
               }
@@ -109,6 +114,14 @@ jobs:
                 }
                 if (macosConcerns.length && platform === 'macos') {
                   throw new Error('ci-test-macos applies to repositories whose Test Gate runs on Linux');
+                }
+                // Only a concern the macOS leg runs may leave the Linux leg, so it still runs somewhere
+                const only = properties['ci-test-macos-only'];
+                if (only != null && only !== '') {
+                  if (!Array.isArray(only) || only.some(value => !macosConcerns.includes(value))) {
+                    throw new Error('ci-test-macos-only must contain only concerns declared in ci-test-macos');
+                  }
+                  macosOnly = order.filter(value => only.includes(value));
                 }
               }
             }
@@ -191,6 +204,7 @@ jobs:
               throw new Error('The macOS RUNNERS route must be a nonempty array of labels');
             }
             core.setOutput('macos-concerns', macosConcerns.join(' '));
+            core.setOutput('macos-only-concerns', macosOnly.join(' '));
             core.setOutput('macos-runner', JSON.stringify(macosRunner));
             core.setOutput('platform', platform);
             core.setOutput('shape', shape);

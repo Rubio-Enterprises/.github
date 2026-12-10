@@ -202,6 +202,8 @@ with open(os.environ['CALLS'], 'a') as stream:
                              'JUST_EXPORT': os.environ.get('JUST_EXPORT'),
                              'MISE_OVERRIDE_CONFIG_FILENAMES': os.environ.get('MISE_OVERRIDE_CONFIG_FILENAMES'),
                              'PATH': os.environ['PATH']}}) + '\\n')
+if '--help' in sys.argv:
+    print(os.environ.get('FAKE_HELP', ''))
 if '--help' not in sys.argv and 'FAKE_RESULT' in os.environ:
     os.makedirs('reports', exist_ok=True)
     with open('reports/test-gate.json', 'w') as stream:
@@ -250,6 +252,31 @@ def test_a_linux_leg_asks_its_repository_environment_for_the_command(tmp_path, i
     assert shows_failure(result.stdout) == bool(code)
 
 
+SKIP_HELP = 'usage: standards test-gate [-h] [--phase {base,head}] [--manifest PATH] [--skip CONCERN]'
+
+
+@pytest.mark.parametrize(('image', 'call'), [
+    ('true', ['standards', 'test-gate', '--help']),
+    ('false', ['just', 'exec', 'standards', 'test-gate', '--help']),
+])
+@pytest.mark.parametrize(('declared', 'help_text', 'available'), [
+    ('package', SKIP_HELP, 'true'),
+    ('package', SKIP_HELP.replace(' [--skip CONCERN]', ''), 'false'),
+    ('', SKIP_HELP.replace(' [--skip CONCERN]', ''), 'true'),
+])
+def test_macos_only_concerns_need_a_command_that_can_skip(tmp_path, image, call, declared, help_text, available):
+    env = with_fakes(tmp_path, 'standards', 'just')
+    result, text = run_shell('Find standards test-gate', tmp_path, CI_IMAGE=image, MACOS_ONLY_CONCERNS=declared,
+                             FAKE_HELP=help_text, **env)
+    assert result.returncode == 0, result.stderr
+    assert outputs(text) == {'available': available}
+    assert [[c['command'], *c['args']] for c in calls(tmp_path)] == [call]
+    # Falling back is announced, not silent
+    notice = ('::notice::standards test-gate here has no --skip for ci-test-macos-only (package); '
+              "this leg keeps today's gate until the base update")
+    assert (notice in result.stdout.splitlines()) == (available == 'false')
+
+
 def concern(name, code):
     status = {None: 'not-run', 0: 'passed'}.get(code, 'failed')
     return {'name': name, 'status': status, 'exitCode': code, 'seconds': None if code is None else 1.0,
@@ -292,6 +319,27 @@ def test_the_command_decides_a_linux_leg_in_one_call(tmp_path, image, shape, pre
     # The artifact names stay as they were; dist/ is uploaded only once package ran
     assert outputs(text) == {'concerns': ' test test-e2e', 'artifact-concerns': '-'.join(CONCERNS),
                              **({'package': package} if package else {})}
+
+
+@pytest.mark.parametrize(('image', 'prefix'), [('true', ['standards']), ('false', ['just', 'exec', 'standards'])])
+@pytest.mark.parametrize('declared', ['package', 'test-e2e package'])
+def test_the_command_leaves_macos_only_concerns_to_the_macos_leg(tmp_path, image, prefix, declared):
+    scripts(tmp_path)
+    env = with_fakes(tmp_path, 'standards', 'just')
+    written = json.dumps({'optOut': None, 'concerns': [concern('test', 0)], 'problems': []})
+    result, text = run_shell('Run Lifecycle Scripts', tmp_path, CI_IMAGE=image, GATE_COMMAND='true',
+                             MANIFESTS='.proof/146.json', MACOS_ONLY_CONCERNS=declared, FAKE_RESULT=written, **env)
+    assert result.returncode == 0, result.stderr
+    skips = [arg for name in declared.split() for arg in ('--skip', name)]
+    assert [[c['command'], *c['args']] for c in calls(tmp_path)] == [
+        [*prefix, 'test-gate', '--manifest', '.proof/146.json', *skips]]
+    # Artifact names and evidence follow the policy reader's Linux selection; no package ran, so no dist/
+    kept = [c for c in CONCERNS if c not in declared.split()]
+    evidence = ''.join(f' {c}' for c in kept if c in ('test', 'test-e2e'))
+    assert outputs(text) == {'concerns': evidence, 'artifact-concerns': '-'.join(kept)}
+    for name in declared.split():
+        assert (f'::notice::Test Gate concern {name} runs only on the macOS leg (ci-test-macos-only)'
+                in result.stderr.splitlines())
 
 
 def test_the_ci_images_python_runs_under_the_standards_config_and_the_concerns_under_the_jobs(tmp_path):

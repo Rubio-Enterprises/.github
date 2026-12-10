@@ -42,6 +42,14 @@ def reason(value, name):
         raise ValueError(f'{name} must be a non-empty reason string')
 
 
+def macos_only(mode):
+    # The router admits only concerns the macOS leg also runs; absent keeps the Linux selection.
+    names = os.environ.get('MACOS_ONLY_CONCERNS', '').split() if mode == 'linux' else []
+    if unknown := set(names) - set(CONCERNS):
+        raise ValueError(f'unknown concern: {" ".join(sorted(unknown))}')
+    return set(names)
+
+
 def select(mode, excluded):
     declared = os.environ.get('MACOS_CONCERNS', '').split() if mode == 'macos' else []
     selected = declared or CONCERNS
@@ -62,19 +70,25 @@ def main():
     if args.opt_out_reason:
         print(' '.join((whole or '').split()))
         return
+    try:
+        skipped = macos_only(args.select)
+    except ValueError as error:
+        sys.exit(f'::error::invalid MACOS_ONLY_CONCERNS: {error}')
     with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
         if args.select is None:
             output.write(f'opted-out={str(whole is not None).lower()}\n')
             if whole is not None:
                 print('::notice::Test Gate opted out in .github/standards.toml (reason recorded in policy)')
         else:
-            selected = [] if whole is not None else select(args.select, excluded)
+            selected = [] if whole is not None else select(args.select, excluded | skipped)
             evidence = ''.join(f' {name}' for name in selected if name in ('test', 'test-e2e'))
             output.write(f'concerns={evidence}\n')
             output.write(f'artifact-concerns={"-".join(selected) or "none"}\n')
             for name in CONCERNS:
                 if name in excluded:
                     print(f'::notice::Test Gate concern {name} opted out; reason recorded in {POLICY}', file=sys.stderr)
+                elif name in skipped and whole is None:
+                    print(f'::notice::Test Gate concern {name} runs only on the macOS leg (ci-test-macos-only)', file=sys.stderr)
             print(' '.join(selected))
 
 
