@@ -3,8 +3,9 @@
 The organization injects `.github/workflows/test-gate.yml` on pull requests and merge
 groups. Terraform requires its workflow identity, not an interchangeable Actions
 status. Its required result is the aggregate job `test-gate`. Execution happens in
-`test-gate-linux` and `test-gate-macos`. Dependency review remains a
-separate public-PR job, outside that required context.
+`test-gate-linux` and `test-gate-macos`. On pull requests the `image` job waits for
+the repository's own [App Image pipeline](#app-image-pipeline). Dependency review
+remains a separate public-PR job, outside that required context.
 
 ## Execution contract
 
@@ -93,7 +94,8 @@ repository macOS helpers continue to own its runtime homes.
 
 The aggregate requires every expected leg to succeed and every unexpected leg to be
 skipped. Linux alone, Linux with a declared macOS leg, and macOS shape are distinct
-cases. Failed, cancelled or unexpectedly skipped legs fail the aggregate. An existing
+cases. The `image` job is expected on every pull request outside qualification and
+skipped otherwise. Failed, cancelled or unexpectedly skipped legs fail the aggregate. An existing
 reasoned Opt-out still succeeds through the applicable leg's policy step.
 
 Script existence declares applicability, except for an explicit per-concern Opt-out
@@ -210,6 +212,43 @@ leg the same way, with the reason from `.github/standards.toml`:
 
 The fallback and the reader's concern selection can go once `org-ops standards status`
 shows every onboarded repository on a base image with the command.
+
+## App Image pipeline
+
+A repository with an App Image runs its pipeline from its own
+`.github/workflows/image.yml`, which calls
+[`app-image-pipeline.yml`](reusable-workflows/app-image-pipeline.md) on `pull_request`.
+The Test Gate cannot call that file. A job's `uses:` takes no expressions and resolves in
+this repository, and an unresolvable `uses:` stops the whole run at startup, even in a
+skipped job, in every repository without one. So on pull requests the `image` job waits
+for the image.yml run GitHub created for the pull request's head, and `test-gate`
+requires that job.
+
+- It starts after the execution legs, on the small route, holding `actions: read` and
+  `contents: read`. It checks out only `.github/workflows/image.yml` (or `.yaml`) and
+  `.github/standards.toml`, then runs `scripts/test-gate-image.py` from central `main`
+  (or `qualification-central-ref`, for pre-merge proof).
+- No image.yml, or an `[app-image]` Opt-out: it succeeds at once. An image.yml with no
+  `pull_request` trigger fails: add the trigger or opt out.
+- It reads the newest `pull_request` run of image.yml for the head every 60 seconds.
+  `success`, `neutral` and `skipped` pass, so a pull request whose every change matches
+  the pipeline's `ignore-paths` passes. Any other conclusion fails and names the run.
+- When no run exists five minutes after the job starts, a trigger filtered by `paths`,
+  `paths-ignore`, `branches`, `branches-ignore` or `types` passes with a notice:
+  mac-dev-playbook's image.yml runs only for the files its images read. A disabled
+  workflow, or an unfiltered trigger with no run, fails.
+- It gives up after 750 minutes and names the run still going; the job timeout is 760.
+  The slowest image.yml pull-request run seen took 738 minutes, queue included
+  (mac-dev-playbook, during the November 2026 backlog).
+- Merge groups, default-branch calls and Release Check qualifications skip it: image.yml
+  runs on pull requests only.
+
+The wait has two costs. The job holds one small-runner slot until the pipeline finishes,
+less the time the legs took; starting after the legs also keeps waiting jobs from filling
+the small pool ahead of the pipeline's own small `changes` job. And re-running a failed
+image.yml run does not change the Test Gate: re-run its failed `image` job as well.
+`scripts/test-gate-image.py` follows the policy reader's
+[delivery compatibility](#policy-reader-delivery-compatibility) rules.
 
 ## Artifacts
 
@@ -351,7 +390,9 @@ seven-day retention bounds accumulation without discarding passing-run evidence.
 ## Default-branch execution
 
 `default-branch-check.yml` calls this workflow as `test-gate-execution` without any
-qualification inputs or inherited secrets. The image and cache publishers select
+qualification inputs or inherited secrets. It grants `actions: read` besides the
+read-only contents and packages: GitHub checks a called job's permissions against the
+caller's grant even when the job is skipped, and the pull-request `image` job asks for it. The image and cache publishers select
 default-branch pushes and dispatches; see
 [default-branch verification](standards-check.md#default-branch-verification).
 The production route, policy reader, applicable Lifecycle concerns and executed
@@ -422,8 +463,9 @@ On macOS, `actions/setup-python` supplies Python 3.13 for both reads without
 changing the job's toolchain PATH. The absolute interpreter path stays stable
 when repository tools are provisioned.
 
-Only read-only contents/package permissions are requested. Test Gate does not
-publish images, mint OIDC, persist reader credentials or forward all secrets.
+The workflow requests read-only contents and packages; only the `image` job adds
+`actions: read`, to read the image.yml run. Test Gate does not publish images, mint
+OIDC, persist reader credentials or forward all secrets.
 Fork/Dependabot credentials retain GitHub's restrictions. Actual ruleset secret
 availability and event semantics must be proven by rollout canaries.
 
@@ -466,6 +508,8 @@ with:
 secrets: inherit
 ```
 
+The calling job grants `actions: read`, `contents: read` and `packages: read`; the
+`image` job is skipped in qualification but still needs the grant.
 Qualification is accepted only from `Rubio-Enterprises/standards`. A reader App
 token scoped to the representative performs checkout, then normal production
 policy/setup/Lifecycle steps run. Optional `qualification-ref` selects a ref.

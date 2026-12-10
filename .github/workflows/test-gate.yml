@@ -696,9 +696,47 @@ jobs:
           concerns: ${{ steps.lifecycle.outputs.concerns }}
           suite-outcome: ${{ steps.lifecycle.outcome }}
 
+  # The App Image pipeline gates through the repository's own image.yml run: a ruleset workflow cannot call
+  # that file. Starting after the legs keeps the small slot short and never ahead of the pipeline's small jobs
+  image:
+    name: image
+    needs: [test-gate-linux, test-gate-macos]
+    if: ${{ !cancelled() && !failure() && github.repository != 'Rubio-Enterprises/.github' && inputs.qualification-repository == '' && github.event_name == 'pull_request' }}
+    runs-on: ${{ fromJSON(vars.RUNNERS || '{}').small || fromJSON('["ubuntu-slim"]') }}
+    timeout-minutes: 760
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Check out the image workflow and policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/workflows/image.yml
+            .github/workflows/image.yaml
+            .github/standards.toml
+          sparse-checkout-cone-mode: false
+      - name: Check out central App Image wait
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: Rubio-Enterprises/.github
+          ref: ${{ inputs.qualification-central-ref || 'main' }}
+          path: .cache/central-test-gate
+          persist-credentials: false
+          sparse-checkout: scripts/test-gate-image.py
+          sparse-checkout-cone-mode: false
+      - name: Wait for the App Image pipeline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          # A little above the slowest image.yml pull_request run seen (738 minutes, queue included)
+          IMAGE_WAIT_MINUTES: 750
+        run: python3 .cache/central-test-gate/scripts/test-gate-image.py
+
   test-gate:
     name: test-gate
-    needs: [route, qualification, test-gate-linux, test-gate-macos]
+    needs: [route, qualification, test-gate-linux, test-gate-macos, image]
     if: ${{ always() && github.repository != 'Rubio-Enterprises/.github' }}
     runs-on: ${{ fromJSON(vars.RUNNERS || '{}').small || fromJSON('["ubuntu-slim"]') }}
     permissions: {}
@@ -714,9 +752,11 @@ jobs:
           MACOS_CONCERNS: ${{ needs.route.outputs.macos-concerns }}
           LINUX_RESULT: ${{ needs.test-gate-linux.result }}
           MACOS_RESULT: ${{ needs.test-gate-macos.result }}
+          EVENT_NAME: ${{ github.event_name }}
+          IMAGE_RESULT: ${{ needs.image.result }}
         run: |
           fail() { echo "::error::$*"; exit 1; }
-          want_linux=false; want_macos=false
+          want_linux=false; want_macos=false; want_image=false
           if [ "$QUALIFICATION" = true ]; then
             [ "$QUALIFICATION_RESULT" = success ] || fail "qualification selection did not succeed ($QUALIFICATION_RESULT)"
             if [ "$QUALIFICATION_PLATFORM" = macos ]; then want_macos=true; else want_linux=true; fi
@@ -724,6 +764,7 @@ jobs:
             [ "$ROUTE_RESULT" = success ] || fail "project runner routing did not succeed ($ROUTE_RESULT)"
             if [ "$PLATFORM" = macos ]; then want_macos=true; else want_linux=true; fi
             if [ -n "$MACOS_CONCERNS" ]; then want_macos=true; fi
+            if [ "$EVENT_NAME" = pull_request ]; then want_image=true; fi
           fi
           leg() {
             if [ "$2" = true ]; then [ "$3" = success ] || fail "$1 leg is expected and its result is $3"
@@ -731,3 +772,4 @@ jobs:
           }
           leg linux "$want_linux" "$LINUX_RESULT"
           leg macos "$want_macos" "$MACOS_RESULT"
+          leg image "$want_image" "$IMAGE_RESULT"
