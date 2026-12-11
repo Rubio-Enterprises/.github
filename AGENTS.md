@@ -316,9 +316,15 @@ release for this repository. Recover regressions through reviewed reverts.
   and first-party tool pins retain their existing release-age exemptions. The dotfiles tool
   registry group is stable-only; pre-1.0 tool pins follow the standing policy outside it.
 
-  **`platformAutomerge` stays off.** The require-review fallback uses Renovate's own merge
-  engine as the bypassed Renovate App. It waits for every check to pass; GitHub-native
-  auto-merge waits only for required checks.
+  **`platformAutomerge` stays off outside the canary.** The require-review fallback uses
+  Renovate's own merge engine as the bypassed Renovate App. It waits for every check to pass;
+  GitHub-native auto-merge waits only for required checks. The rule before the `prPriority`
+  rule turns native auto-merge on for the repositories it lists (riveroaks-scraper first):
+  `.github-private`'s `renovate-approve.yml` approves those pull requests, so GitHub merges
+  them minutes after their required checks pass. List a repository there only when every
+  check on its pull requests is required, and together with its entry in `.github-private`'s
+  `.github/renovate-approval-policy.json`. The approver reads each body's Update column,
+  which the rule before the canary restores for the Merge Confidence datasources.
 
   **`rebaseWhen: "conflicted"` is the exact org-wide posture.** Falling behind
   `main` alone does not trigger a rebase, even for automerge PRs. Org rulesets set
