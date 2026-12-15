@@ -6,7 +6,7 @@ COPY --chmod=0644 image/mise.lock /etc/mise/mise.lock
 # Global Check pins load before this absolute repository config
 ENV MISE_OVERRIDE_CONFIG_FILENAMES=/etc/mise/config.toml
 RUN chmod 0755 /etc/mise && mise install --locked && mise reshim
-ENV UV_PYTHON=3.15.2
+ENV UV_PYTHON=3.15.3
 
 FROM dev AS ci
 COPY --link --from=ghcr.io/rubio-enterprises/runner:main@sha256:5d84816e8a8c4522d889f96d461c0fc95dea102b22893998c71cec6ae1176ee3 --chown=1000:1000 /home/runner /opt/actions-runner
