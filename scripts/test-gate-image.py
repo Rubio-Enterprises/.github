@@ -260,20 +260,23 @@ def main():
     print(f'Waiting for the {workflow.name} pull_request run of {head}: polling every {poll:g} s for up to {minutes:g} minutes')
     started, run, shown, errors = time.monotonic(), None, None, 0
     unresolved = None
+    last_match = 0
     while True:
         elapsed = time.monotonic() - started
         try:
             page = api.get(f'actions/workflows/{workflow.name}/runs', head_sha=head, event='pull_request', per_page=100)
             run, reason = newest_run(page, head, number)
             if run is not None:
+                last_match = elapsed
                 unresolved = f'{describe(run)} went missing while waiting for PR #{number}'
             elif reason:
                 unresolved = reason
-            if run is None and unresolved and elapsed >= min(grace, minutes * 60):
-                fail(unresolved)
-            if run is None and elapsed >= grace:
-                no_run(api, workflow, filters, readable, head, grace)
-                return
+            if run is None:
+                if unresolved and elapsed >= min(last_match + grace, minutes * 60):
+                    fail(unresolved)
+                if not unresolved and elapsed >= grace:
+                    no_run(api, workflow, filters, readable, head, grace)
+                    return
         except (urllib.error.URLError, OSError, ValueError) as error:
             throttled = isinstance(error, urllib.error.HTTPError) and error.code in (403, 429)
             errors = 0 if throttled else errors + 1

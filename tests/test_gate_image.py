@@ -84,7 +84,7 @@ def repository(root, workflow=PR, policy=None, name='image.yml'):
         (root / '.github/standards.toml').write_text(policy)
 
 
-def wait(root, api=None, minutes='5', grace='0', legacy=False):
+def wait(root, api=None, minutes='5', grace='0', legacy=False, fake_clock=False):
     env = {**os.environ, 'GH_TOKEN': 'token', 'HEAD_SHA': HEAD, 'PR_NUMBER': '17', 'GITHUB_REPOSITORY': 'o/r',
            'GITHUB_API_URL': api.url if api else 'http://127.0.0.1:9', 'IMAGE_WAIT_MINUTES': minutes,
            'IMAGE_POLL_SECONDS': '0', 'IMAGE_START_GRACE_SECONDS': grace}
@@ -93,7 +93,20 @@ def wait(root, api=None, minutes='5', grace='0', legacy=False):
         event = root / 'event.json'
         event.write_text(json.dumps({'pull_request': {'number': 17}}))
         env['GITHUB_EVENT_PATH'] = str(event)
-    return subprocess.run([sys.executable, str(SCRIPT)], cwd=root, env=env, capture_output=True, text=True, timeout=60)
+    command = [sys.executable]
+    if fake_clock:
+        env['IMAGE_POLL_SECONDS'] = '60'
+        command += ['-c', """
+import runpy, sys, time
+from unittest.mock import patch
+now = 0
+def advance(seconds):
+    global now
+    now += seconds
+with patch('time.monotonic', lambda: now), patch('time.sleep', advance):
+    runpy.run_path(sys.argv[1], run_name='__main__')
+"""]
+    return subprocess.run([*command, str(SCRIPT)], cwd=root, env=env, capture_output=True, text=True, timeout=60)
 
 
 def test_a_repository_without_an_image_workflow_passes_without_asking_the_api(tmp_path):
@@ -150,6 +163,25 @@ def test_shared_head_uses_only_this_pr(tmp_path, own, other, code):
         result = wait(tmp_path, api)
     assert result.returncode == code, result.stdout
     assert 'image.yml run #7' in result.stdout
+
+
+@pytest.mark.parametrize(('bad', 'reason'), [
+    ([], 'went missing'),
+    ([dict(run(7), pull_requests=[])], 'ambiguous pull request'),
+    ({'total_count': 2, 'workflow_runs': [run(7)]}, 'incomplete run list'),
+])
+@pytest.mark.parametrize('recovers', [True, False])
+def test_grace_since_last_match_even_late_in_a_filtered_wait(tmp_path, bad, reason, recovers):
+    repository(tmp_path, workflow=FILTERED)
+    replies = [[run(7, 'in_progress', None)]] * 8 + [bad]
+    if recovers:
+        replies.append([run(7)])
+    with Api(replies) as api:
+        result = wait(tmp_path, api, minutes='20', grace='300', fake_clock=True)
+    assert result.returncode == (0 if recovers else 1), result.stdout
+    assert ('concluded success' if recovers else reason) in result.stdout
+    assert len(api.requests) == (10 if recovers else 13)
+    assert 'Nothing to wait for' not in result.stdout
 
 
 def test_wait_for_link_before_deciding(tmp_path):
