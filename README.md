@@ -155,6 +155,7 @@ private repositories or for API/CLI-created issues.
 | [`secret-scan.yml`](./.github/workflows/secret-scan.yml) | Scheduled trufflehog full-history deep-scan (the PR-range gitleaks scan runs in the package's `check:pr`) |
 | [`standards.yml`](./.github/workflows/standards.yml) | Injected Standards Check: `standards check` / `standards check-pr` in a CI Image, literal `just` recipes otherwise; see [its contract](./docs/standards-check.md) |
 | [`release-please.yml`](./.github/workflows/release-please.yml) | release-please with the `rubio-release-please` App token, a root `uv.lock` refresh and auto-merge on the release PR; called by the starter `standards.yml` when `release-please-config.json` exists; see [its contract](./docs/reusable-workflows/release-please.md) |
+| [`tag-app-image.yml`](./.github/workflows/tag-app-image.yml) | Pushes the next release tag of an App Image that wraps or forks another application, which starts the caller's `image.yml`; called on a weekly schedule; see [its contract](./docs/reusable-workflows/tag-app-image.md) |
 | [`codewiki-pages.yml`](./.github/workflows/codewiki-pages.yml) | Deploys a committed CodeWiki (`docs/codewiki/`, minus `temp/`) to GitHub Pages when the starter caller finds `docs/codewiki/metadata.json`; see [its contract](./docs/reusable-workflows/codewiki-pages.md) |
 
 Project workflows use the tools in the base image named by the repository's
