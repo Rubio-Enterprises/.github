@@ -518,7 +518,14 @@ with:
   qualification-runner: '["linux-x64-large"]'
   qualification-central-ref: main
   candidate-base-artifact: candidate-base
+secrets:
+  STANDARDS_READER_APP_ID: ${{ secrets.STANDARDS_READER_APP_ID }}
+  STANDARDS_READER_APP_PRIVATE_KEY: ${{ secrets.STANDARDS_READER_APP_PRIVATE_KEY }}
 ```
+
+[GitHub requires the caller to pass both names](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow)
+even when the secrets exist only in the environment. An empty literal
+does not select the environment value.
 
 The calling job grants `actions: read`, `contents: read` and `packages: read`; the
 `image` job is skipped in qualification but still needs the grant.
