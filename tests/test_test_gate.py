@@ -322,7 +322,7 @@ def test_injected_identity_routes_fail_closed_and_retains_arms_label():
     gate = jobs['test-gate-linux']
     assert gate['name'] == 'test-gate-linux'
     assert gate['needs'] == ['route', 'qualification']
-    assert 'always()' in gate['if']
+    assert gate['if'].startswith('${{ !cancelled() && ')
     assert "github.repository != 'Rubio-Enterprises/.github'" in gate['if']
     assert 'fromJSON(needs.route.outputs.runner)' in gate['runs-on']
     assert '.docker' not in gate['runs-on']

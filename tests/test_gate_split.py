@@ -229,6 +229,33 @@ def test_macos_setup_modes_and_checkout_lifetime(tmp_path, selected, lingering):
         assert not (tmp_path / 'ran').exists()
 
 
+@pytest.mark.parametrize('qualification', [False, True])
+@pytest.mark.parametrize('result', ['success', 'failure', 'skipped', 'cancelled'])
+@pytest.mark.parametrize(('platform', 'concerns'), [('linux', ''), ('macos', ''), ('linux', 'test')])
+def test_execution_with_one_skipped_prerequisite(qualification, result, platform, concerns):
+    # Both guards use only boolean operators and string comparisons shared with JS.
+    expressions = [WORKFLOW['jobs'][job]['if'][3:-2].replace('qualification-repository', 'representative')
+                   .replace('macos-concerns', 'concerns') for job in ('test-gate-linux', MACOS)]
+    selected = {'result': result, 'outputs': {'platform': platform, 'concerns': concerns}}
+    skipped = {'result': 'skipped', 'outputs': {}}
+    context = {
+        'route': skipped if qualification else selected,
+        'qualification': selected if qualification else skipped,
+    }
+    script = """
+        const [needs, representative] = JSON.parse(process.argv[1]);
+        const github = {repository: 'org/project'}, inputs = {representative};
+        const cancelled = () => Object.values(needs).some(job => job.result === 'cancelled');
+        const always = () => true;
+        console.log(JSON.stringify([%s]));
+    """ % ','.join(expressions)
+    actual = subprocess.check_output(['node', '-e', script, json.dumps([context, 'repo' if qualification else ''])])
+    assert json.loads(actual) == [
+        result != 'cancelled' and platform != 'macos',
+        result == 'success' and (platform == 'macos' or (not qualification and bool(concerns))),
+    ]
+
+
 def test_aggregate_truth_table(tmp_path):
     for qualification, platform, declared, route, linux, macos in product(
             (False, True), ('linux', 'macos'), ('', 'test'),
@@ -236,13 +263,15 @@ def test_aggregate_truth_table(tmp_path):
             ('success', 'failure', 'cancelled', 'skipped'),
             ('success', 'failure', 'cancelled', 'skipped')):
         result, _ = run_shell('Require all applicable Test Gate legs to succeed', tmp_path, job='test-gate',
-                              QUALIFICATION=str(qualification).lower(), QUALIFICATION_RESULT='success',
-                              QUALIFICATION_PLATFORM=platform, ROUTE_RESULT=route, PLATFORM=platform,
+                              QUALIFICATION=str(qualification).lower(),
+                              QUALIFICATION_RESULT=route if qualification else 'skipped',
+                              QUALIFICATION_PLATFORM=platform, ROUTE_RESULT='skipped' if qualification else route,
+                              PLATFORM=platform,
                               MACOS_CONCERNS=declared, LINUX_RESULT=linux, MACOS_RESULT=macos,
                               EVENT_NAME='pull_request', IMAGE_RESULT='skipped' if qualification else 'success')
         want_linux = platform != 'macos'
         want_macos = platform == 'macos' or (not qualification and bool(declared))
-        expected = ((qualification or route == 'success')
+        expected = (route == 'success'
                     and linux == ('success' if want_linux else 'skipped')
                     and macos == ('success' if want_macos else 'skipped'))
         assert (result.returncode == 0) == expected, (qualification, platform, declared, route, linux, macos)
@@ -307,7 +336,7 @@ def test_split_structure_shared_policy_and_evidence_contract():
     assert 'RUNNER_OS' not in step('Set up dependencies')['run']
     assert 'docker' not in json.dumps(jobs[MACOS]).lower()
     for job in ('test-gate-linux', MACOS):
-        assert 'always()' in jobs[job]['if']
+        assert jobs[job]['if'].startswith('${{ !cancelled() && ')
         assert "github.repository != 'Rubio-Enterprises/.github'" in jobs[job]['if']
         for checkout in (s for s in jobs[job]['steps'] if 'actions/checkout@' in s.get('uses', '')):
             assert checkout['with']['persist-credentials'] is False

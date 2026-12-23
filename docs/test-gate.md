@@ -98,6 +98,12 @@ repository dependencies and project build directories are not relocated. Shape
 mode (`provision: false`) does not run provisioning or set these variables;
 repository macOS helpers continue to own its runtime homes.
 
+The execution jobs use `!cancelled()` so an ordinary cancellation or a newer
+pull-request run can stop them. A plain condition would imply `success()` and
+skip execution when either `route` or `qualification` is intentionally skipped.
+The small verdict keeps `always()` to evaluate results even after cancellation.
+Only pull requests automatically cancel earlier runs in the same group.
+
 The aggregate requires every expected leg to succeed and every unexpected leg to be
 skipped. Linux alone, Linux with a declared macOS leg, and macOS shape are distinct
 cases. The `image` job is expected on every pull request outside qualification and
