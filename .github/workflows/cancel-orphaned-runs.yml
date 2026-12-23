@@ -5,7 +5,7 @@ name: Cancel orphaned runs
     inputs:
       validation-workflows:
         type: string
-        description: Comma-separated filenames audited to run only validation on pull requests
+        description: Comma-separated workflow filenames for validation only; these must publish nothing on pull requests
         default: ""
 
 permissions: {}
@@ -30,9 +30,11 @@ jobs:
             const repo = context.repo;
             const root = `${process.env.GITHUB_API_URL}/repos/${repo.owner}/${repo.repo}/actions`;
             const local = process.env.VALIDATION_WORKFLOWS.split(',').map(name => name.trim()).filter(Boolean);
-            const allowed = ['image.yml', 'release-check.yml', 'validate.yml', 'mac-ci.yml',
-                             'network-ci.yml', 'shield-ci.yml', 'tailscale-acl.yml'];
-            if (local.some(name => !allowed.includes(name))) throw Error('Unknown validation workflow');
+            for (const name of local) {
+              if (!/^[\w-][\w.-]*\.ya?ml$/.test(name) || name === 'cancel-orphaned-runs.yml') {
+                throw Error('Invalid validation workflow filename');
+              }
+            }
             const statuses = ['queued', 'in_progress'];
             const {actions, pulls} = github.rest;
 

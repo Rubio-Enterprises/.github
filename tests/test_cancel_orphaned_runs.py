@@ -63,11 +63,11 @@ const github = {rest: {actions, pulls}, async paginate(method, params) {
 """
 
 
-def sweep(job, **kwargs):
+def sweep(job, workflows='image.yml', **kwargs):
     script = job['steps'][0]['with']['script']
     return subprocess.run(['node', '-e', HARNESS % script], input=json.dumps(kwargs),
                           text=True, capture_output=True,
-                          env={'GITHUB_API_URL': 'https://api.github.com', 'VALIDATION_WORKFLOWS': 'image.yml',
+                          env={'GITHUB_API_URL': 'https://api.github.com', 'VALIDATION_WORKFLOWS': workflows,
                                'PATH': os.environ['PATH']})
 
 
@@ -98,6 +98,22 @@ def test_skip_unsafe_or_changed_run(job, case):
     result = sweep(job, **case)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == []
+
+
+def test_custom_filename_requires_opt_in(job):
+    run = {'path': '.github/workflows/client.tests.yaml',
+           'workflow_url': 'https://api.github.com/repos/org/project/actions/workflows/10'}
+    for names, expected in [('', []), ('image.yml, client.tests.yaml', [8])]:
+        result = sweep(job, workflows=names, run=run)
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout) == expected
+
+
+@pytest.mark.parametrize('name', ['../foo.yml', 'a/b.yml', '*.yml', 'a.txt', 'cancel-orphaned-runs.yml'])
+def test_bad_workflow_name_is_rejected(job, name):
+    result = sweep(job, workflows=name)
+    assert result.returncode != 0
+    assert 'Invalid validation workflow' in result.stderr
 
 
 @pytest.mark.parametrize('error', ['runs', 'pulls', 'cancel'])
