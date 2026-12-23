@@ -21,13 +21,14 @@ FILTERED = 'on:\n  push:\n    branches: [main]\n  pull_request:\n    paths:\n   
 
 def run(number, status='completed', conclusion='success', head=HEAD):
     return {'id': 1000 + number, 'run_number': number, 'status': status, 'conclusion': conclusion,
-            'head_sha': head, 'html_url': f'https://github.com/o/r/actions/runs/{1000 + number}'}
+            'pull_requests': [{'number': 17}], 'head_sha': head, 'html_url': f'https://github.com/o/r/actions/runs/{1000 + number}'}
 
 
 class Api:
     """The two Actions endpoints the wait reads. Each runs reply is used once; the last repeats."""
 
-    def __init__(self, replies, state='active', status=200):
+    def __init__(self, replies, state='active', status=200, limits=()):
+        self.limits = list(limits)
         self.replies, self.state, self.status, self.requests = list(replies), state, status, []
 
     def __enter__(self):
@@ -37,12 +38,18 @@ class Api:
             def do_GET(self):
                 url = urlsplit(self.path)
                 api.requests.append((url.path, parse_qs(url.query), self.headers['Authorization']))
-                if api.status != 200:
+                limit = api.limits.pop(0) if api.limits else None
+                if limit:
+                    code, body = limit, {'message': 'API rate limit exceeded'}
+                elif api.status != 200:
                     body = {'message': 'Resource not accessible by integration'}
                     code = api.status
                 elif url.path.endswith('/runs'):
                     reply = api.replies.pop(0) if len(api.replies) > 1 else api.replies[0]
-                    code, body = (404, {}) if reply is None else (200, {'workflow_runs': reply})
+                    if isinstance(reply, dict):
+                        code, body = 200, reply
+                    else:
+                        code, body = (404, {}) if reply is None else (200, {'workflow_runs': reply})
                 else:
                     code, body = 200, {'state': api.state}
                 data = json.dumps(body).encode()
@@ -77,10 +84,15 @@ def repository(root, workflow=PR, policy=None, name='image.yml'):
         (root / '.github/standards.toml').write_text(policy)
 
 
-def wait(root, api=None, minutes='5', grace='0'):
-    env = {**os.environ, 'GH_TOKEN': 'token', 'HEAD_SHA': HEAD, 'GITHUB_REPOSITORY': 'o/r',
+def wait(root, api=None, minutes='5', grace='0', legacy=False):
+    env = {**os.environ, 'GH_TOKEN': 'token', 'HEAD_SHA': HEAD, 'PR_NUMBER': '17', 'GITHUB_REPOSITORY': 'o/r',
            'GITHUB_API_URL': api.url if api else 'http://127.0.0.1:9', 'IMAGE_WAIT_MINUTES': minutes,
            'IMAGE_POLL_SECONDS': '0', 'IMAGE_START_GRACE_SECONDS': grace}
+    if legacy:
+        del env['PR_NUMBER']
+        event = root / 'event.json'
+        event.write_text(json.dumps({'pull_request': {'number': 17}}))
+        env['GITHUB_EVENT_PATH'] = str(event)
     return subprocess.run([sys.executable, str(SCRIPT)], cwd=root, env=env, capture_output=True, text=True, timeout=60)
 
 
@@ -128,6 +140,70 @@ def test_waits_for_the_newest_run_of_the_head_until_it_succeeds(tmp_path, name):
     assert path == f'/repos/o/r/actions/workflows/{name}/runs'
     assert query == {'head_sha': [HEAD], 'event': ['pull_request'], 'per_page': ['100']}
     assert token == 'Bearer token'
+
+
+@pytest.mark.parametrize(('own', 'other', 'code'), [('success', 'cancelled', 0), ('failure', 'success', 1)])
+def test_shared_head_uses_only_this_pr(tmp_path, own, other, code):
+    repository(tmp_path)
+    newer = dict(run(8, conclusion=other), pull_requests=[{'number': 18}])
+    with Api([[newer, run(7, conclusion=own)]]) as api:
+        result = wait(tmp_path, api)
+    assert result.returncode == code, result.stdout
+    assert 'image.yml run #7' in result.stdout
+
+
+def test_wait_for_link_before_deciding(tmp_path):
+    repository(tmp_path, workflow=FILTERED)
+    with Api([[dict(run(8), pull_requests=[])], [run(8)]]) as api:
+        result = wait(tmp_path, api, grace='60')
+    assert result.returncode == 0, result.stdout
+    assert 'image.yml run #8' in result.stdout
+    assert len(api.requests) == 2
+
+
+@pytest.mark.parametrize('workflow', [PR, FILTERED])
+def test_other_pr_cannot_satisfy_wait(tmp_path, workflow):
+    repository(tmp_path, workflow=workflow)
+    with Api([[dict(run(8), pull_requests=[{'number': 18}])]]) as api:
+        result = wait(tmp_path, api)
+    assert result.returncode == 1
+    assert 'other pull requests' in result.stdout
+    assert 'Nothing to wait for' not in result.stdout
+
+
+def test_fork_with_no_link_fails_at_deadline(tmp_path):
+    repository(tmp_path, workflow=FILTERED)
+    with Api([[dict(run(8), pull_requests=[])]]) as api:
+        result = wait(tmp_path, api, minutes='0', grace='60')
+    assert result.returncode == 1
+    assert 'fork' in result.stdout
+    assert 'Nothing to wait for' not in result.stdout
+
+
+@pytest.mark.parametrize('page', [{}, {'workflow_runs': [run(7)], 'total_count': 2}])
+def test_incomplete_page_is_not_filtered_success(tmp_path, page):
+    repository(tmp_path, workflow=FILTERED)
+    with Api([page]) as api:
+        result = wait(tmp_path, api)
+    assert result.returncode == 1
+    assert 'incomplete run list' in result.stdout
+
+
+def test_old_workflow_reads_pr_identity_from_event(tmp_path):
+    repository(tmp_path)
+    with Api([[dict(run(8), pull_requests=[{'number': 18}]), run(7, conclusion='failure')]]) as api:
+        result = wait(tmp_path, api, legacy=True)
+    assert result.returncode == 1
+    assert 'image.yml run #7' in result.stdout
+
+
+@pytest.mark.parametrize('links', [None, [], [{}], [{'number': 17}, {'number': 18}]])
+def test_ambiguous_run_cannot_pass_even_with_filters(tmp_path, links):
+    repository(tmp_path, workflow=FILTERED)
+    with Api([[dict(run(8), pull_requests=links), run(7)]]) as api:
+        result = wait(tmp_path, api)
+    assert result.returncode == 1, result.stdout
+    assert 'ambiguous' in result.stdout
 
 
 @pytest.mark.parametrize('conclusion', ['failure', 'cancelled', 'timed_out', 'action_required', 'startup_failure'])
@@ -209,6 +285,25 @@ def test_a_missing_actions_grant_fails_clearly(tmp_path, status):
     assert 'needs actions: read' in result.stdout
 
 
+@pytest.mark.parametrize('status', [403, 429])
+def test_throttled_list_waits_until_recovery(tmp_path, status):
+    repository(tmp_path, workflow=FILTERED)
+    with Api([[run(7)]], limits=[status] * 11) as api:
+        result = wait(tmp_path, api)
+    assert result.returncode == 0, result.stdout
+    assert 'image.yml run #7' in result.stdout
+
+
+@pytest.mark.parametrize('status', [403, 429])
+def test_throttled_workflow_lookup_cannot_authorize_filtered_pass(tmp_path, status):
+    repository(tmp_path, workflow=FILTERED)
+    with Api([[], [run(8, conclusion='failure')]], limits=[None, status]) as api:
+        result = wait(tmp_path, api)
+    assert result.returncode == 1
+    assert 'image.yml run #8' in result.stdout
+    assert 'Nothing to wait for' not in result.stdout
+
+
 def test_an_unreachable_api_fails_after_ten_attempts(tmp_path):
     repository(tmp_path)
     result = wait(tmp_path, minutes='5', grace='60')
@@ -257,6 +352,7 @@ def test_the_image_job_waits_after_the_legs_with_read_only_actions_access():
     assert central['with']['persist-credentials'] is False
     assert wait_step['run'] == 'python3 .cache/central-test-gate/scripts/test-gate-image.py'
     assert wait_step['env']['HEAD_SHA'] == '${{ github.event.pull_request.head.sha }}'
+    assert wait_step['env']['PR_NUMBER'] == '${{ github.event.pull_request.number }}'
     # The job outlives the wait, so the script reports a run still going before the job is killed
     assert 0 < job['timeout-minutes'] - wait_step['env']['IMAGE_WAIT_MINUTES'] <= 15
     assert 'IMAGE_POLL_SECONDS' not in wait_step['env']

@@ -242,7 +242,13 @@ requires that job.
   (or `qualification-central-ref`, for pre-merge proof).
 - No image.yml, or an `[app-image]` Opt-out: it succeeds at once. An image.yml with no
   `pull_request` trigger fails: add the trigger or opt out.
-- It reads the newest `pull_request` run of image.yml for the head every 60 seconds.
+- Every 60 seconds it looks for the newest `pull_request` run of image.yml
+  matching both the head SHA and the pull request number. A run linked to
+  another pull request cannot decide this one. Allow five minutes for links to
+  appear. If only other PRs match, the list is incomplete or a run before the
+  match has no unique link, the wait fails even with filters. This includes
+  fork PRs where GitHub omits the link. Rate-limited reads retry on the normal
+  polling interval up to the job's wait limit; they never prove absence.
   `success`, `neutral` and `skipped` pass, so a pull request whose every change matches
   the pipeline's `ignore-paths` passes. Any other conclusion fails and names the run.
 - When no run exists five minutes after the job starts, a trigger filtered by `paths`,

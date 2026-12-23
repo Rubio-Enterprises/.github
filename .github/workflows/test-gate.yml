@@ -758,6 +758,7 @@ jobs:
       - name: Wait for the App Image pipeline
         env:
           GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           # A little above the slowest image.yml pull_request run seen (738 minutes, queue included)
           IMAGE_WAIT_MINUTES: 750
