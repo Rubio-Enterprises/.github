@@ -129,7 +129,7 @@ jobs:
   test-gate-linux:
     name: test-gate-linux
     needs: [route, qualification]
-    if: ${{ always() && github.repository != 'Rubio-Enterprises/.github' && (inputs.qualification-repository != '' && needs.qualification.outputs.platform != 'macos' || inputs.qualification-repository == '' && needs.route.outputs.platform != 'macos') }}
+    if: ${{ !cancelled() && github.repository != 'Rubio-Enterprises/.github' && (inputs.qualification-repository != '' && needs.qualification.outputs.platform != 'macos' || inputs.qualification-repository == '' && needs.route.outputs.platform != 'macos') }}
     runs-on: >-
       ${{ inputs.qualification-repository != '' && fromJSON(inputs.qualification-runner)
           || needs.route.result == 'success' && fromJSON(needs.route.outputs.runner)
@@ -431,7 +431,7 @@ jobs:
   test-gate-macos:
     name: test-gate-macos
     needs: [route, qualification]
-    if: ${{ always() && github.repository != 'Rubio-Enterprises/.github' && (inputs.qualification-repository != '' && needs.qualification.result == 'success' && needs.qualification.outputs.platform == 'macos' || inputs.qualification-repository == '' && needs.route.result == 'success' && (needs.route.outputs.platform == 'macos' || needs.route.outputs.macos-concerns != '')) }}
+    if: ${{ !cancelled() && github.repository != 'Rubio-Enterprises/.github' && (inputs.qualification-repository != '' && needs.qualification.result == 'success' && needs.qualification.outputs.platform == 'macos' || inputs.qualification-repository == '' && needs.route.result == 'success' && (needs.route.outputs.platform == 'macos' || needs.route.outputs.macos-concerns != '')) }}
     runs-on: ${{ inputs.qualification-repository != '' && fromJSON(inputs.qualification-runner) || fromJSON(needs.route.outputs.macos-runner) }}
     timeout-minutes: 60
     env:
