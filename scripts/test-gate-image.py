@@ -6,7 +6,7 @@ Rubio-Enterprises/.github. So the Test Gate waits for the image.yml run GitHub c
 the pull request head instead (docs/test-gate.md, "App Image pipeline").
 
 Run it in a checkout holding the repository's .github/ files. Environment: GH_TOKEN with
-actions: read, HEAD_SHA, GITHUB_REPOSITORY, GITHUB_API_URL and IMAGE_WAIT_MINUTES.
+actions: read, HEAD_SHA, PR_NUMBER, GITHUB_REPOSITORY, GITHUB_API_URL and IMAGE_WAIT_MINUTES.
 IMAGE_POLL_SECONDS and IMAGE_START_GRACE_SECONDS default to 60 and 300.
 """
 
@@ -187,10 +187,7 @@ def describe(run):
 
 
 def no_run(api, workflow, filters, readable, head, grace):
-    try:
-        state = (api.get(f'actions/workflows/{workflow.name}') or {}).get('state')
-    except (urllib.error.URLError, OSError, ValueError):
-        state = None
+    state = (api.get(f'actions/workflows/{workflow.name}') or {}).get('state')
     if state not in (None, 'active'):
         fail(f'{workflow} is {state}, so it did not run for {head}. Enable it, or opt out with '
              f'[app-image] off = "<reason>" in {POLICY}')
@@ -200,6 +197,37 @@ def no_run(api, workflow, filters, readable, head, grace):
         return
     fail(f'{workflow} runs on pull_request, but GitHub created no run for {head} within {grace / 60:g} minutes. '
          'Look for a startup error in the Actions tab, then push again or re-run this Test Gate image job')
+
+
+def pull_request_number():
+    # Older runs still check out this script from main at step execution time.
+    number = os.environ.get('PR_NUMBER')
+    if number is None and os.environ.get('GITHUB_EVENT_PATH'):
+        number = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())['pull_request']['number']
+    if not re.fullmatch(r'[1-9][0-9]*', str(number)):
+        fail('Missing or invalid pull request number for image.yml')
+    return int(number)
+
+
+def newest_run(page, head, number):
+    if page is None:  # Workflow not found (404).
+        return None, None
+    runs = page.get('workflow_runs')
+    if not isinstance(runs, list) or page.get('total_count', len(runs)) != len(runs):
+        return None, f'ambiguous image.yml history for {head}: incomplete run list'
+    reason = None
+    for item in sorted(runs, key=lambda run: (run['run_number'], run['id']), reverse=True):
+        if item.get('head_sha') != head:
+            continue
+        links = item.get('pull_requests')
+        if (not isinstance(links, list) or len(links) != 1 or not isinstance(links[0], dict)
+                or type(links[0].get('number')) is not int or links[0]['number'] < 1):
+            return None, (f'ambiguous pull request for {describe(item)} at {head}. '
+                          'GitHub must link the run to one PR; fork runs can lack that link')
+        if links[0]['number'] == number:
+            return item, None
+        reason = f'image.yml runs for {head} are linked only to other pull requests, not PR #{number}'
+    return None, reason
 
 
 def main():
@@ -225,27 +253,38 @@ def main():
 
     api = Api()
     head = os.environ['HEAD_SHA']
+    number = pull_request_number()
     poll = float(os.environ.get('IMAGE_POLL_SECONDS', '60'))
     grace = float(os.environ.get('IMAGE_START_GRACE_SECONDS', '300'))
     minutes = float(os.environ['IMAGE_WAIT_MINUTES'])
     print(f'Waiting for the {workflow.name} pull_request run of {head}: polling every {poll:g} s for up to {minutes:g} minutes')
     started, run, shown, errors = time.monotonic(), None, None, 0
+    unresolved = None
+    last_match = 0
     while True:
         elapsed = time.monotonic() - started
         try:
             page = api.get(f'actions/workflows/{workflow.name}/runs', head_sha=head, event='pull_request', per_page=100)
+            run, reason = newest_run(page, head, number)
+            if run is not None:
+                last_match = elapsed
+                unresolved = f'{describe(run)} went missing while waiting for PR #{number}'
+            elif reason:
+                unresolved = reason
+            if run is None:
+                if unresolved and elapsed >= min(last_match + grace, minutes * 60):
+                    fail(unresolved)
+                if not unresolved and elapsed >= grace:
+                    no_run(api, workflow, filters, readable, head, grace)
+                    return
         except (urllib.error.URLError, OSError, ValueError) as error:
-            errors += 1
-            if errors >= 10:
+            throttled = isinstance(error, urllib.error.HTTPError) and error.code in (403, 429)
+            errors = 0 if throttled else errors + 1
+            if errors >= 10 or elapsed >= minutes * 60:
                 fail(f'could not read the {workflow.name} runs for {head}: {error}')
             print(f'::warning::Reading the {workflow.name} runs failed ({error}); retrying')
         else:
             errors = 0
-            runs = [item for item in (page or {}).get('workflow_runs', []) if item.get('head_sha') == head]
-            run = max(runs, key=lambda item: (item['run_number'], item['id'])) if runs else None
-            if run is None and elapsed >= grace:
-                no_run(api, workflow, filters, readable, head, grace)
-                return
             if run is not None and run['status'] == 'completed':
                 if run['conclusion'] in PASSED:
                     print(f"{describe(run)} concluded {run['conclusion']}")
