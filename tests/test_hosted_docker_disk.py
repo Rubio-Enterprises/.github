@@ -149,7 +149,7 @@ def test_release_lock_job_preserves_preparation_gates_and_order():
     assert lock['needs'] == 'release'
     assert lock['if'] == "needs.release.outputs.number != '' && needs.release.outputs.has-lock == 'true'"
     steps = lock['steps']
-    checkout = next(i for i, s in enumerate(steps) if s.get('with', {}).get('ref') == '${{ needs.release.outputs.branch }}')
+    checkout = next(i for i, s in enumerate(steps) if s.get('with', {}).get('ref') == 'refs/heads/${{ needs.release.outputs.branch }}')
     prepare = next(i for i, s in enumerate(steps) if s.get('name') == 'Check out central Docker preparation action')
     setup = next(i for i, s in enumerate(steps) if '/actions/setup-just@' in s.get('uses', ''))
     login = next(i for i, s in enumerate(steps) if s.get('uses', '').startswith('docker/login-action@'))

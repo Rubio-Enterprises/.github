@@ -140,13 +140,23 @@ else:
         self.assertIn("ref=release-please--branches--main", calls)
         self.assertIn("ACTION_PR: ${{ steps.release.outputs.pr }}", job("release"))
 
+    def test_unprotected_head_never_reaches_lock_or_arm(self):
+        code, out, calls, _ = self.lookup(
+            responses=[[{"number": 23, "headRefName": "sprite/untrusted"}]]
+        )
+        self.assertNotEqual(code, 0)
+        self.assertEqual(out, "")
+        self.assertNotIn("contents/uv.lock", calls)
+        for name in ("release", "lock", "arm"):
+            self.assertIn("environment: ci-release", job(name))
+
     def test_fallback_retries_and_missing_lock_is_not_failure(self):
         code, out, calls, err = self.lookup(
-            responses=[[], [], [{"number": 23, "headRefName": "release/branch"}]],
+            responses=[[], [], [{"number": 23, "headRefName": "release-please--branches--main"}]],
             status="404",
         )
         self.assertEqual(code, 0, err)
-        self.assertIn("number=23\nbranch=release/branch\nhas-lock=false\n", out)
+        self.assertIn("number=23\nbranch=release-please--branches--main\nhas-lock=false\n", out)
         self.assertEqual(calls.count('"list"'), 3)
         self.assertEqual(calls.count("sleep"), 2)
 
@@ -159,7 +169,7 @@ else:
 
     def test_existing_pr_fallback_does_not_sleep(self):
         code, out, calls, err = self.lookup(
-            responses=[[{"number": 24, "headRefName": "release/branch"}]]
+            responses=[[{"number": 24, "headRefName": "release-please--branches--main"}]]
         )
         self.assertEqual(code, 0, err)
         self.assertIn("number=24\n", out)
@@ -177,10 +187,10 @@ else:
     def test_null_action_output_falls_through_to_label_lookup(self):
         code, out, calls, err = self.lookup(
             action_pr="null",
-            responses=[[{"number": 25, "headRefName": "release/branch"}]],
+            responses=[[{"number": 25, "headRefName": "release-please--branches--main"}]],
         )
         self.assertEqual(code, 0, err)
-        self.assertEqual(out, "number=25\nbranch=release/branch\nhas-lock=true\n")
+        self.assertEqual(out, "number=25\nbranch=release-please--branches--main\nhas-lock=true\n")
         self.assertEqual(calls.count('"list"'), 1)
         self.assertIn("contents/uv.lock", calls)
         self.assertNotIn("sleep", calls)

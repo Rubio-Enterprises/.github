@@ -15,6 +15,8 @@ permissions:
   packages: read # internal base image for the uv.lock refresh
 jobs:
   release:
+    environment: ci-release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ${{ fromJSON(vars.RUNNERS || '{}').small || fromJSON('["ubuntu-slim"]') }}
     timeout-minutes: 15
     outputs:
@@ -57,6 +59,10 @@ jobs:
           [ -n "$pr" ] || exit 0
           number=$(jq -r '.number' <<<"$pr")
           branch=$(jq -r '.branch' <<<"$pr")
+          if [[ ! "$branch" =~ ^release-please--[A-Za-z0-9._-]+$ ]]; then
+            echo '::error::Release PR is not on a protected release branch'
+            exit 1
+          fi
           printf 'number=%s\nbranch=%s\n' "$number" "$branch" >>"$GITHUB_OUTPUT"
           if response=$(gh api --include --method GET "repos/$GITHUB_REPOSITORY/contents/uv.lock" -f "ref=$branch"); then
             echo 'has-lock=true' >>"$GITHUB_OUTPUT"
@@ -68,6 +74,7 @@ jobs:
           fi
 
   lock:
+    environment: ci-release
     needs: release
     if: needs.release.outputs.number != '' && needs.release.outputs.has-lock == 'true'
     runs-on: ${{ fromJSON(vars.RUNNERS || '{}').docker || fromJSON('["ubuntu-latest"]') }}
@@ -81,7 +88,7 @@ jobs:
           permission-contents: write
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ needs.release.outputs.branch }}
+          ref: refs/heads/${{ needs.release.outputs.branch }}
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
       - name: Check out central Docker preparation action
@@ -119,6 +126,7 @@ jobs:
             git push origin "HEAD:$BRANCH"
 
   arm:
+    environment: ci-release
     needs: [release, lock]
     if: >-
       ${{ !cancelled() && needs.release.result == 'success' && needs.release.outputs.number != '' &&

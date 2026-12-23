@@ -11,9 +11,12 @@ that the retired Copier template rendered, so the behavior changes in one place.
 
 ## Interface
 
-`on: workflow_call`. No inputs. The caller passes `secrets: inherit` so the reusable can read the
-org secrets `RELEASE_PLEASE_APP_ID` and `RELEASE_PLEASE_APP_PRIVATE_KEY` (the
-`rubio-release-please` App).
+`on: workflow_call`. No inputs. The caller's main-only `ci-release` environment supplies
+`RELEASE_PLEASE_APP_ID` and `RELEASE_PLEASE_APP_PRIVATE_KEY`. Keep the starter's
+`secrets: inherit` after cutover: [GitHub requires the caller to pass the secrets](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow)
+even when only the environment holds them. Only a push to main can start the
+release. Lock refresh accepts only a protected `release-please--*` head in the
+calling repository.
 
 ```yaml
 release-please:
