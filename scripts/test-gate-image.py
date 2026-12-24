@@ -10,6 +10,7 @@ actions: read, HEAD_SHA, PR_NUMBER, GITHUB_REPOSITORY, GITHUB_API_URL and IMAGE_
 IMAGE_POLL_SECONDS and IMAGE_START_GRACE_SECONDS default to 60 and 300.
 """
 
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -199,37 +200,116 @@ def no_run(api, workflow, filters, readable, head, grace):
          'Look for a startup error in the Actions tab, then push again or re-run this Test Gate image job')
 
 
-def pull_request_number():
+def pull_request_number(event):
     # Older runs still check out this script from main at step execution time.
     number = os.environ.get('PR_NUMBER')
-    if number is None and os.environ.get('GITHUB_EVENT_PATH'):
-        number = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())['pull_request']['number']
+    if number is None and event:
+        number = event['pull_request']['number']
     if not re.fullmatch(r'[1-9][0-9]*', str(number)):
         fail('Missing or invalid pull request number for image.yml')
     return int(number)
 
 
-def newest_run(page, head, number, linked):
+IMAGE_WINDOW = 5
+
+
+def association(run):
+    links = run.get('pull_requests')
+    if links == []:
+        return None
+    if isinstance(links, list) and len(links) == 1 and isinstance(links[0], dict):
+        number = links[0].get('number')
+        if type(number) is int and number > 0:
+            return number
+    return 0  # Malformed or multiple links.
+
+
+def remember_links(runs, linked):
+    # A link observed alongside our own linked image or gate predates retargeting.
+    for run in runs:
+        if current := association(run):
+            linked.setdefault(run['id'], current)
+
+
+def recover_link(api, event, runs, head, number, linked):
+    def ambiguous(detail):
+        return None, (f'ambiguous pull request for image.yml at {head}: {detail}. '
+                      f'Check the runs for PR #{number}, then re-run this Test Gate image job')
+
+    pr = event['pull_request']
+    source = pr['head']
+    repo = pr['base']['repo']['id']
+    if (pr['number'] != number or source['sha'] != head or not source['ref']
+            or (source.get('repo') or {}).get('id') != repo):
+        return ambiguous('inconsistent PR identity or fork without a unique link')
+
+    def same_source(run):
+        return (run.get('event') == 'pull_request' and run.get('head_sha') == head
+                and run.get('head_branch') == source['ref']
+                and (run.get('head_repository') or {}).get('id') == repo)
+
+    # The run list keeps original creation times; an attempt endpoint dates the retry.
+    page = api.get('actions/runs', head_sha=head, event='pull_request', per_page=100) or {}
+    history = page.get('workflow_runs')
+    if not isinstance(history, list) or page.get('total_count') != len(history):
+        return ambiguous('incomplete repository run list')
+    gates = [run for run in history if run['path'] == '.github/workflows/test-gate.yml' and same_source(run)]
+    gate = next((run for run in gates if str(run['id']) == os.environ['GITHUB_RUN_ID']), None)
+    if not gate:
+        return ambiguous('invoking Test Gate missing from repository run list')
+    target = association(gate)
+    if target == number:
+        remember_links(runs, linked)
+        return ambiguous('Test Gate is still linked to this PR but its image is not')
+
+    created = datetime.fromisoformat(gate['created_at'])
+
+    def distance(run):
+        return abs((datetime.fromisoformat(run['created_at']) - created).total_seconds())
+
+    # A filtered PR may share its only nearby image with another gate on the far side of it.
+    if sum(distance(run) <= 2 * IMAGE_WINDOW for run in gates) != 1:
+        return ambiguous('multiple Test Gate runs within ten seconds')
+    images = [run for run in runs if same_source(run) and distance(run) <= IMAGE_WINDOW]
+    if len(images) != 1:
+        return ambiguous(f'{len(images)} matching image runs within five seconds')
+    image = images[0]
+    if image['id'] in linked or target == 0 or association(image) != target:
+        return ambiguous('Test Gate and image PR links disagree or are not unique')
+    if target is not None:
+        for run in (gate, image):
+            sha = run['pull_requests'][0].get('head', {}).get('sha')
+            if not sha or sha == head:
+                return ambiguous('cannot confirm that the links moved to a different head')
+    linked[image['id']] = number
+    return image, None
+
+
+def newest_run(api, event, page, head, number, linked):
     if page is None:  # Workflow not found (404).
         return None, None
     runs = page.get('workflow_runs')
     if not isinstance(runs, list) or page.get('total_count', len(runs)) != len(runs):
-        return None, f'ambiguous image.yml history for {head}: incomplete run list'
-    reason = None
+        return None, f'ambiguous image.yml history for {head}: incomplete run list; re-run this Test Gate image job'
+    runs = [item for item in runs if item.get('head_sha') == head]
+    if not runs:
+        return None, None
+    can_recover = event and os.environ.get('GITHUB_RUN_ID') and event['pull_request'].get('head')
     for item in sorted(runs, key=lambda run: (run['run_number'], run['id']), reverse=True):
-        if item.get('head_sha') != head:
-            continue
-        links = item.get('pull_requests')
-        if (isinstance(links, list) and len(links) == 1 and isinstance(links[0], dict)
-                and type(links[0].get('number')) is int and links[0]['number'] > 0):
-            linked[item['id']] = links[0]['number']
-        elif links != [] or item['id'] not in linked:  # GitHub clears the links when the PR closes.
+        current = association(item)
+        if current == 0 or (current is None and item['id'] not in linked and not can_recover):
             return None, (f'ambiguous pull request for {describe(item)} at {head}. '
-                          'GitHub must link the run to one PR; fork runs can lack that link')
-        if linked[item['id']] == number:
+                          'GitHub must link the run to one PR; fork runs can lack that link. '
+                          'Check the association, then re-run this Test Gate image job')
+        # GitHub may clear or retarget a run's link when its branch is reused.
+        if current == number or (current and not can_recover):
+            linked.setdefault(item['id'], current)
+        if linked.get(item['id']) == number:
+            remember_links(runs, linked)
             return item, None
-        reason = f'image.yml runs for {head} are linked only to other pull requests, not PR #{number}'
-    return None, reason
+    if can_recover:
+        return recover_link(api, event, runs, head, number, linked)
+    return None, f'image.yml runs for {head} are linked only to other pull requests, not PR #{number}'
 
 
 def main():
@@ -255,7 +335,9 @@ def main():
 
     api = Api()
     head = os.environ['HEAD_SHA']
-    number = pull_request_number()
+    path = os.environ.get('GITHUB_EVENT_PATH')
+    event = json.loads(Path(path).read_text()) if path else None
+    number = pull_request_number(event)
     poll = float(os.environ.get('IMAGE_POLL_SECONDS', '60'))
     grace = float(os.environ.get('IMAGE_START_GRACE_SECONDS', '300'))
     minutes = float(os.environ['IMAGE_WAIT_MINUTES'])
@@ -268,7 +350,7 @@ def main():
         elapsed = time.monotonic() - started
         try:
             page = api.get(f'actions/workflows/{workflow.name}/runs', head_sha=head, event='pull_request', per_page=100)
-            run, reason = newest_run(page, head, number, linked)
+            run, reason = newest_run(api, event, page, head, number, linked)
             if run is not None:
                 last_match = elapsed
                 unresolved = f'{describe(run)} went missing while waiting for PR #{number}'

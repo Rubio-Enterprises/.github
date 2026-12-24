@@ -25,9 +25,10 @@ def run(number, status='completed', conclusion='success', head=HEAD):
 
 
 class Api:
-    """The two Actions endpoints the wait reads. Each runs reply is used once; the last repeats."""
+    """Each workflow runs reply is used once; the last repeats."""
 
-    def __init__(self, replies, state='active', status=200, limits=()):
+    def __init__(self, replies, state='active', status=200, limits=(), history=None):
+        self.history = history
         self.limits = list(limits)
         self.replies, self.state, self.status, self.requests = list(replies), state, status, []
 
@@ -44,6 +45,9 @@ class Api:
                 elif api.status != 200:
                     body = {'message': 'Resource not accessible by integration'}
                     code = api.status
+                elif url.path.endswith('/actions/runs'):
+                    code = 200
+                    body = api.history.pop(0) if isinstance(api.history, list) else api.history
                 elif url.path.endswith('/runs'):
                     reply = api.replies.pop(0) if len(api.replies) > 1 else api.replies[0]
                     if isinstance(reply, dict):
@@ -84,15 +88,22 @@ def repository(root, workflow=PR, policy=None, name='image.yml'):
         (root / '.github/standards.toml').write_text(policy)
 
 
-def wait(root, api=None, minutes='5', grace='0', legacy=False, fake_clock=False):
+def wait(root, api=None, minutes='5', grace='0', legacy=False, fake_clock=False, source_repo=1):
     env = {**os.environ, 'GH_TOKEN': 'token', 'HEAD_SHA': HEAD, 'PR_NUMBER': '17', 'GITHUB_REPOSITORY': 'o/r',
            'GITHUB_API_URL': api.url if api else 'http://127.0.0.1:9', 'IMAGE_WAIT_MINUTES': minutes,
            'IMAGE_POLL_SECONDS': '0', 'IMAGE_START_GRACE_SECONDS': grace}
+    env.pop('GITHUB_EVENT_PATH', None)
     if legacy:
         del env['PR_NUMBER']
         event = root / 'event.json'
         event.write_text(json.dumps({'pull_request': {'number': 17}}))
         env['GITHUB_EVENT_PATH'] = str(event)
+    if api and api.history:
+        event = root / 'event.json'
+        event.write_text(json.dumps({'repository': {'id': 1}, 'pull_request': {
+            'number': 17, 'created_at': '2026-01-01T00:00:00Z', 'base': {'repo': {'id': 1}},
+            'head': {'ref': 'topic', 'repo': {'id': source_repo}, 'sha': HEAD}}}))
+        env.update(GITHUB_EVENT_PATH=str(event), GITHUB_RUN_ID='1010')
     command = [sys.executable]
     if fake_clock:
         env['IMAGE_POLL_SECONDS'] = '60'
@@ -195,6 +206,150 @@ def test_run_keeps_its_pr_after_a_merge_clears_the_links(tmp_path, conclusion, c
     assert result.returncode == code, result.stdout
     assert f'image.yml run #7 (https://github.com/o/r/actions/runs/1007) concluded {conclusion}' in result.stdout
     assert len(api.requests) == 12
+
+
+def unlinked(number, workflow='image', **fields):
+    return {**run(number), 'path': f'.github/workflows/{workflow}.yml', 'event': 'pull_request',
+            'pull_requests': [], 'head_branch': 'topic', 'head_repository': {'id': 1},
+            'created_at': '2026-01-02T00:00:00Z', **fields}
+
+
+def history(*runs):
+    return {'total_count': len(runs), 'workflow_runs': runs}
+
+
+@pytest.mark.parametrize(('conclusion', 'code'), [('success', 0), ('failure', 1)])
+@pytest.mark.parametrize('shared', [False, True])
+def test_late_start_follows_only_the_merged_branch(tmp_path, conclusion, code, shared):
+    repository(tmp_path)
+    own = unlinked(7, conclusion=conclusion)
+    other = [unlinked(8, head_branch='other')] if shared else []
+    going = dict(own, status='queued', conclusion=None)
+    with Api([[*other, going], [*other, own]], history=history(unlinked(10, 'test-gate'), own, *other)) as api:
+        result = wait(tmp_path, api)
+    assert result.returncode == code, result.stdout
+    assert 'run #7 (https://github.com/o/r/actions/runs/1007) is queued' in result.stdout
+    assert f'run #7 (https://github.com/o/r/actions/runs/1007) concluded {conclusion}' in result.stdout
+
+
+@pytest.mark.parametrize('runs', [
+    [unlinked(7), unlinked(8)],
+    [unlinked(7, head_repository={'id': 2})],
+    [unlinked(7, event='push')],
+    [unlinked(7, head_branch='other')],
+    [unlinked(7, created_at='2026-01-03T00:00:00Z')],
+])
+def test_unlinked_reuse_or_wrong_source_cannot_pass(tmp_path, runs):
+    repository(tmp_path, workflow=FILTERED)
+    with Api([runs], history=history(unlinked(10, 'test-gate'), *runs)) as api:
+        result = wait(tmp_path, api)
+    assert result.returncode == 1
+    assert 'ambiguous pull request' in result.stdout
+
+
+@pytest.mark.parametrize('gates', [
+    [unlinked(10, 'test-gate'), unlinked(11, 'test-gate')],
+    [unlinked(10, 'test-gate', pull_requests=[{'number': 17}])],
+    [unlinked(11, 'test-gate')],
+])
+def test_reused_branch_or_open_gate_requires_a_link(tmp_path, gates):
+    repository(tmp_path, workflow=FILTERED)
+    with Api([[unlinked(7)]], history=history(*gates, unlinked(7))) as api:
+        result = wait(tmp_path, api)
+    assert result.returncode == 1
+    assert 'ambiguous pull request' in result.stdout
+
+
+@pytest.mark.parametrize(('first', 'later', 'code'), [(17, 18, 0), (18, 17, 1)])
+def test_first_link_survives_branch_reuse(tmp_path, first, later, code):
+    repository(tmp_path)
+    gate = unlinked(10, 'test-gate', pull_requests=[{'number': 17}])
+    going = unlinked(7, status='queued', pull_requests=[{'number': first}])
+    done = unlinked(7, pull_requests=[{'number': later}])
+    with Api([[going], [done]], history=history(gate, going)) as api:
+        result = wait(tmp_path, api, grace='60', fake_clock=True)
+    assert result.returncode == code, result.stdout
+
+
+@pytest.mark.parametrize(('other', 'sha', 'code'), [(18, 'b' * 40, 0), (19, 'b' * 40, 1), (18, HEAD, 1)])
+def test_retargeted_links_need_the_same_new_pr_at_a_different_head(tmp_path, other, sha, code):
+    repository(tmp_path)
+    gate = unlinked(10, 'test-gate', pull_requests=[{'number': 18, 'head': {'sha': sha}}])
+    image = unlinked(7, pull_requests=[{'number': other, 'head': {'sha': sha}}])
+    with Api([[image]], history=history(gate, image)) as api:
+        result = wait(tmp_path, api)
+    assert result.returncode == code, result.stdout
+
+
+def test_even_a_matching_unlinked_pair_cannot_identify_a_fork(tmp_path):
+    repository(tmp_path)
+    gate = unlinked(10, 'test-gate', head_repository={'id': 2})
+    image = unlinked(7, head_repository={'id': 2})
+    with Api([[image]], history=history(gate, image)) as api:
+        result = wait(tmp_path, api, source_repo=2)
+    assert result.returncode == 1
+    assert 'fork' in result.stdout
+
+
+def test_remember_other_pr_even_when_our_image_is_present(tmp_path):
+    repository(tmp_path)
+    other = unlinked(8, pull_requests=[{'number': 18}])
+    own = unlinked(7, pull_requests=[{'number': 17}], conclusion='failure')
+    with Api([[other, dict(own, status='queued')], [dict(other, pull_requests=own['pull_requests']), own]],
+             history=history(unlinked(10, 'test-gate'))) as api:
+        result = wait(tmp_path, api)
+    assert result.returncode == 1
+    assert 'run #7' in result.stdout
+
+
+def test_rerun_hours_later_uses_original_creation_times(tmp_path):
+    repository(tmp_path)
+    gate = unlinked(10, 'test-gate', run_attempt=2, run_started_at='2026-01-02T06:00:00Z')
+    image = unlinked(7, created_at='2026-01-02T00:00:01Z')
+    with Api([[image]], history=history(gate, image)) as api:
+        result = wait(tmp_path, api)
+    assert result.returncode == 0, result.stdout
+    assert api.requests[1][0] == '/repos/o/r/actions/runs'
+
+
+@pytest.mark.parametrize(('seconds', 'expected'), [(6, 1), (10, 1), (11, 0)])
+def test_other_gate_can_own_the_image_even_outside_five_seconds(tmp_path, seconds, expected):
+    repository(tmp_path, workflow=FILTERED)
+    other = unlinked(11, 'test-gate', created_at=f'2026-01-02T00:00:{seconds:02}Z')
+    image = unlinked(7, created_at='2026-01-02T00:00:05Z')
+    with Api([[image]], history=history(unlinked(10, 'test-gate'), other, image)) as api:
+        result = wait(tmp_path, api)
+    assert result.returncode == expected, result.stdout
+    if expected:
+        assert 'multiple Test Gate runs' in result.stdout
+
+
+@pytest.mark.parametrize('initial', [
+    history(unlinked(7)),
+    dict(history(unlinked(7), unlinked(10, 'test-gate')), total_count=3),
+    history(unlinked(7), unlinked(10, 'test-gate', pull_requests=[{'number': 17}])),
+])
+@pytest.mark.parametrize('recovers', [True, False])
+def test_late_wait_retries_missing_incomplete_or_still_linked_gate(tmp_path, initial, recovers):
+    repository(tmp_path, workflow=FILTERED)
+    pages = [initial, history(unlinked(7), unlinked(10, 'test-gate'))] if recovers else initial
+    with Api([[unlinked(7)]], history=pages) as api:
+        result = wait(tmp_path, api, grace='120', fake_clock=True)
+    assert result.returncode == (0 if recovers else 1), result.stdout
+    assert len(api.requests) == (4 if recovers else 6)
+    assert 'Nothing to wait for' not in result.stdout
+    if not recovers:
+        assert 're-run' in result.stdout
+
+
+def test_explicit_link_wins_over_an_unlinked_candidate(tmp_path):
+    repository(tmp_path)
+    own = unlinked(7, pull_requests=[{'number': 17}], conclusion='failure')
+    with Api([[unlinked(8), own]], history=history(unlinked(10, 'test-gate'), unlinked(8), own)) as api:
+        result = wait(tmp_path, api)
+    assert result.returncode == 1
+    assert 'run #7' in result.stdout
+    assert len(api.requests) == 1
 
 
 def test_wait_for_link_before_deciding(tmp_path):
