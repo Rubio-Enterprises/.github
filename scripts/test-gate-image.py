@@ -291,7 +291,10 @@ def newest_run(api, event, page, head, number, linked):
     runs = page.get('workflow_runs')
     if not isinstance(runs, list) or page.get('total_count', len(runs)) != len(runs):
         return None, f'ambiguous image.yml history for {head}: incomplete run list; re-run this Test Gate image job'
-    runs = [item for item in runs if item.get('head_sha') == head]
+    # Reuse can make even an explicit PR link point at a later PR on the same branch.
+    opened = os.environ.get('PR_CREATED_AT') or (event or {}).get('pull_request', {}).get('created_at')
+    runs = [item for item in runs if item.get('head_sha') == head
+            and (not opened or item['created_at'] >= opened)]
     if not runs:
         return None, None
     can_recover = event and os.environ.get('GITHUB_RUN_ID') and event['pull_request'].get('head')

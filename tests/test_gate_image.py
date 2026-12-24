@@ -88,7 +88,7 @@ def repository(root, workflow=PR, policy=None, name='image.yml'):
         (root / '.github/standards.toml').write_text(policy)
 
 
-def wait(root, api=None, minutes='5', grace='0', legacy=False, fake_clock=False, source_repo=1):
+def wait(root, api=None, minutes='5', grace='0', legacy=False, fake_clock=False, source_repo=1, action='opened'):
     env = {**os.environ, 'GH_TOKEN': 'token', 'HEAD_SHA': HEAD, 'PR_NUMBER': '17', 'GITHUB_REPOSITORY': 'o/r',
            'GITHUB_API_URL': api.url if api else 'http://127.0.0.1:9', 'IMAGE_WAIT_MINUTES': minutes,
            'IMAGE_POLL_SECONDS': '0', 'IMAGE_START_GRACE_SECONDS': grace}
@@ -100,7 +100,7 @@ def wait(root, api=None, minutes='5', grace='0', legacy=False, fake_clock=False,
         env['GITHUB_EVENT_PATH'] = str(event)
     if api and api.history:
         event = root / 'event.json'
-        event.write_text(json.dumps({'repository': {'id': 1}, 'pull_request': {
+        event.write_text(json.dumps({'action': action, 'repository': {'id': 1}, 'pull_request': {
             'number': 17, 'created_at': '2026-01-01T00:00:00Z', 'base': {'repo': {'id': 1}},
             'head': {'ref': 'topic', 'repo': {'id': source_repo}, 'sha': HEAD}}}))
         env.update(GITHUB_EVENT_PATH=str(event), GITHUB_RUN_ID='1010')
@@ -350,6 +350,39 @@ def test_explicit_link_wins_over_an_unlinked_candidate(tmp_path):
     assert result.returncode == 1
     assert 'run #7' in result.stdout
     assert len(api.requests) == 1
+
+
+def test_old_success_relinked_to_new_pr_must_wait_for_new_run(tmp_path):
+    repository(tmp_path)
+    old = unlinked(7, pull_requests=[{'number': 17}], created_at='2025-12-31T23:59:59Z')
+    new = unlinked(8, pull_requests=[{'number': 17}], conclusion='failure')
+    with Api([[old], [new, old]], history=history(unlinked(10, 'test-gate'))) as api:
+        result = wait(tmp_path, api, grace='60', fake_clock=True)
+    assert result.returncode == 1
+    assert 'run #8' in result.stdout
+
+
+@pytest.mark.parametrize(('workflow', 'code', 'message'), [
+    (FILTERED, 0, 'Nothing to wait for'), (PR, 1, 'GitHub created no run'),
+])
+@pytest.mark.parametrize('links', [[], [{'number': 17}]])
+def test_image_before_pr_creation_counts_as_absent(tmp_path, workflow, code, message, links):
+    repository(tmp_path, workflow=workflow)
+    old = unlinked(7, pull_requests=links, created_at='2025-12-31T23:59:59Z')
+    with Api([[old]], history=history(unlinked(10, 'test-gate'))) as api:
+        result = wait(tmp_path, api)
+    assert result.returncode == code, result.stdout
+    assert message in result.stdout
+
+
+@pytest.mark.parametrize('created', ['2026-01-01T00:00:00Z', '2026-01-01T01:00:00Z'])
+def test_reopened_pr_keeps_runs_from_opening_second_and_before_reopen(tmp_path, created):
+    repository(tmp_path)
+    original = unlinked(7, pull_requests=[{'number': 17}], created_at=created)
+    with Api([[original]], history=history(unlinked(10, 'test-gate'))) as api:
+        result = wait(tmp_path, api, action='reopened')
+    assert result.returncode == 0, result.stdout
+    assert 'run #7' in result.stdout
 
 
 def test_wait_for_link_before_deciding(tmp_path):
