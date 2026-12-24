@@ -251,21 +251,32 @@ requires that job.
 - Every 60 seconds it looks for the newest `pull_request` run of image.yml
   matching both the head SHA and the pull request number. A run linked to
   another pull request cannot decide this one. GitHub clears the links when a pull
-  request closes, so a run keeps the one the wait has seen; a wait that starts after
-  the merge finds none and fails. Allow five minutes for links to appear. If only
-  other PRs match, the list is incomplete or a run before the match has no unique
-  link, the wait fails even with filters. This includes fork PRs where GitHub omits
-  the link. Rate-limited reads retry on the normal polling interval up to the job's
-  wait limit; they never prove absence.
+  request closes and can redirect them to another PR on the same branch.
+  Remember each run's first confirmed match.
+- A late wait checks the branch, repository ID and head SHA from the PR event
+  against Actions history. Only same-repository PRs qualify. The invoking
+  Test Gate and image run must both have empty links or both point to the same
+  other PR at a different head. Exactly one image run must be within five
+  seconds of gate creation, with no second gate within ten seconds: a filtered
+  PR might otherwise claim another gate's image. Use original creation times,
+  not the start times of retries.
+- This assumes competing PRs also get a Test Gate. After close, if this PR
+  had no image run, another PR on that exact source within five seconds
+  targeting an ungated base could supply the only image run.
+- Allow five minutes for links to appear. If only other PRs match, the list is
+  incomplete or a run before the match is ambiguous, the wait fails even with
+  filters. Fork runs require a link. Rate-limited reads retry on the normal
+  polling interval up to the job's wait limit; they never prove absence.
   `success`, `neutral` and `skipped` pass, so a pull request whose every change matches
   the pipeline's `ignore-paths` passes. Any other conclusion fails and names the run.
 - When no run exists five minutes after the job starts, a trigger filtered by `paths`,
   `paths-ignore`, `branches`, `branches-ignore` or `types` passes with a notice:
   mac-dev-playbook's image.yml runs only for the files its images read. A disabled
   workflow, or an unfiltered trigger with no run, fails.
-- It gives up after 750 minutes and names the run still going; the job timeout is 760.
-  The slowest image.yml pull-request run seen took 738 minutes, queue included
-  (mac-dev-playbook, during the November 2026 backlog).
+- After 345 minutes the wait names the run still going. When it finishes,
+  re-run the Test Gate `image` job. Each checkout has five minutes, leaving
+  room for that message before the 359-minute job timeout and six-hour
+  runner limit.
 - Merge groups, default-branch calls and Release Check qualifications skip it: image.yml
   runs on pull requests only.
 

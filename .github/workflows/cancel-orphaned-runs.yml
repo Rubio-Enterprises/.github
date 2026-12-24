@@ -73,6 +73,8 @@ jobs:
               const matches = history.filter(pr => pr.created_at <= run.created_at &&
                 (!pr.closed_at || run.created_at <= pr.closed_at));
               if (matches.length !== 1 || !closed(matches[0], run)) continue;
+              // Often the only test of what was merged. The Test Gate fails if its image.yml is cancelled.
+              if (matches[0].merged_at && /\/(standards|test-gate|image)\.yml$/.test(run.path)) continue;
               const open = await github.paginate(pulls.list, {...repo, state: 'open', per_page: 100});
               if (open.some(pr => pr.head.ref === branch || pr.base.ref === branch || pr.head.sha === run.head_sha)) continue;
               const {data: pr} = await pulls.get({...repo, pull_number: matches[0].number});

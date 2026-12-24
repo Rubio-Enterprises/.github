@@ -28,7 +28,7 @@ const context = {repo: {owner: 'org', repo: 'project'}, payload: {
 }};
 const core = {info() {}};
 const pr = {number: 7, head: {repo: {id: 1}, ref: 'topic', sha: 'a'.repeat(40)},
-  state: 'closed', created_at: '2026-01-01T00:00:00Z', closed_at: '2026-01-03T00:00:00Z'};
+  state: 'closed', created_at: '2026-01-01T00:00:00Z', closed_at: '2026-01-03T00:00:00Z', merged_at: null, ...input.pr};
 const run = {id: 8, event: 'pull_request', head_branch: 'topic', head_sha: pr.head.sha,
   head_repository: {id: 1}, repository: {id: 1}, created_at: '2026-01-02T00:00:00Z',
   status: 'queued', run_attempt: 1, pull_requests: [], path: '.github/workflows/test-gate.yml',
@@ -98,6 +98,27 @@ def test_skip_unsafe_or_changed_run(job, case):
     result = sweep(job, **case)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == []
+
+
+MERGED = {'merged_at': '2026-01-03T00:00:00Z'}
+
+
+def local(name):
+    return {'path': f'.github/workflows/{name}',
+            'workflow_url': 'https://api.github.com/repos/org/project/actions/workflows/10'}
+
+
+@pytest.mark.parametrize(('run', 'expected'), [
+    ({}, []), ({'path': '.github/workflows/standards.yml'}, []), (local('image.yml'), []),
+    (local('validate.yml'), [8]), (local('release-check.yml'), [8]), (local('base-image.yml'), [8]),
+])
+def test_merged_pr_keeps_the_checks_of_what_landed(job, run, expected):
+    names = 'image.yml, validate.yml, release-check.yml, base-image.yml'
+    result = sweep(job, workflows=names, run=run, pr=MERGED)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == expected
+    # Closed without a merge: nothing landed, so every one of them goes
+    assert json.loads(sweep(job, workflows=names, run=run).stdout) == [8]
 
 
 def test_custom_filename_requires_opt_in(job):
