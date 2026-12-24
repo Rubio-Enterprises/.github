@@ -342,14 +342,52 @@ def test_late_wait_retries_missing_incomplete_or_still_linked_gate(tmp_path, ini
         assert 're-run' in result.stdout
 
 
-def test_explicit_link_wins_over_an_unlinked_candidate(tmp_path):
+def test_explicit_link_wins_over_an_older_unlinked_candidate(tmp_path):
     repository(tmp_path)
-    own = unlinked(7, pull_requests=[{'number': 17}], conclusion='failure')
-    with Api([[unlinked(8), own]], history=history(unlinked(10, 'test-gate'), unlinked(8), own)) as api:
+    own = unlinked(8, pull_requests=[{'number': 17}], conclusion='failure')
+    with Api([[unlinked(7), own]], history=history(unlinked(10, 'test-gate'), unlinked(7), own)) as api:
         result = wait(tmp_path, api)
     assert result.returncode == 1
-    assert 'run #7' in result.stdout
+    assert 'run #8' in result.stdout
     assert len(api.requests) == 1
+
+
+@pytest.mark.parametrize(('old_result', 'new_result', 'code'), [('failure', 'success', 0), ('success', 'failure', 1)])
+def test_reopened_pr_waits_for_newer_image_link(tmp_path, old_result, new_result, code):
+    repository(tmp_path)
+    links = [{'number': 17}]
+    old = unlinked(7, created_at='2026-01-01T01:00:00Z', pull_requests=links, conclusion=old_result)
+    new = unlinked(8, conclusion=new_result)
+    gate = unlinked(10, 'test-gate', pull_requests=links)
+    with Api([[new, old], [dict(new, pull_requests=links), old]], history=history(gate, new, old)) as api:
+        result = wait(tmp_path, api, action='reopened', grace='120', fake_clock=True)
+    assert result.returncode == code, result.stdout
+    assert 'run #8' in result.stdout
+    assert len(api.requests) == 3
+
+
+def test_after_close_newer_image_supersedes_remembered_run(tmp_path):
+    repository(tmp_path)
+    old = unlinked(7, created_at='2026-01-01T01:00:00Z', conclusion='failure')
+    going = dict(old, status='queued', conclusion=None, pull_requests=[{'number': 17}])
+    new = unlinked(8)
+    with Api([[going], [new, old]], history=history(unlinked(10, 'test-gate'), new, old)) as api:
+        result = wait(tmp_path, api, action='reopened', fake_clock=True)
+    assert result.returncode == 0, result.stdout
+    assert 'run #7 (https://github.com/o/r/actions/runs/1007) is queued' in result.stdout
+    assert 'run #8 (https://github.com/o/r/actions/runs/1008) concluded success' in result.stdout
+
+
+def test_late_wait_keeps_its_match_past_a_newer_unlinked_pr(tmp_path):
+    repository(tmp_path)
+    own = unlinked(7)
+    later = unlinked(8, created_at='2026-01-02T01:00:00Z', conclusion='failure')
+    gates = history(unlinked(10, 'test-gate'), unlinked(11, 'test-gate', created_at=later['created_at']), own, later)
+    with Api([[later, dict(own, status='queued', conclusion=None)], [later, own]], history=gates) as api:
+        result = wait(tmp_path, api, fake_clock=True)
+    assert result.returncode == 0, result.stdout
+    assert 'run #7 (https://github.com/o/r/actions/runs/1007) is queued' in result.stdout
+    assert 'run #7 (https://github.com/o/r/actions/runs/1007) concluded success' in result.stdout
 
 
 def test_old_success_relinked_to_new_pr_must_wait_for_new_run(tmp_path):

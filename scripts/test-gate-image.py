@@ -274,7 +274,7 @@ def recover_link(api, event, runs, head, number, linked):
     if len(images) != 1:
         return ambiguous(f'{len(images)} matching image runs within five seconds')
     image = images[0]
-    if image['id'] in linked or target == 0 or association(image) != target:
+    if linked.get(image['id'], number) != number or target == 0 or association(image) != target:
         return ambiguous('Test Gate and image PR links disagree or are not unique')
     if target is not None:
         for run in (gate, image):
@@ -292,7 +292,7 @@ def newest_run(api, event, page, head, number, linked):
     if not isinstance(runs, list) or page.get('total_count', len(runs)) != len(runs):
         return None, f'ambiguous image.yml history for {head}: incomplete run list; re-run this Test Gate image job'
     # Reuse can make even an explicit PR link point at a later PR on the same branch.
-    opened = os.environ.get('PR_CREATED_AT') or (event or {}).get('pull_request', {}).get('created_at')
+    opened = (event or {}).get('pull_request', {}).get('created_at')
     runs = [item for item in runs if item.get('head_sha') == head
             and (not opened or item['created_at'] >= opened)]
     if not runs:
@@ -300,7 +300,9 @@ def newest_run(api, event, page, head, number, linked):
     can_recover = event and os.environ.get('GITHUB_RUN_ID') and event['pull_request'].get('head')
     for item in sorted(runs, key=lambda run: (run['run_number'], run['id']), reverse=True):
         current = association(item)
-        if current == 0 or (current is None and item['id'] not in linked and not can_recover):
+        if current == 0 or (current is None and item['id'] not in linked):
+            if current is None and can_recover:
+                break  # A reopened PR's new run may not have its link yet.
             return None, (f'ambiguous pull request for {describe(item)} at {head}. '
                           'GitHub must link the run to one PR; fork runs can lack that link. '
                           'Check the association, then re-run this Test Gate image job')
