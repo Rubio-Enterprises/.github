@@ -41,6 +41,9 @@ stops the entire run, including any nested calls.
 
 - Branch deletions only. Closing a PR and retaining its branch sends no signal.
   Tag deletions, the default branch and non-`pull_request` runs are excluded.
+- A merged pull request keeps its Standards, Test Gate and `image.yml` runs: they
+  are often the only test of what was merged. Its other listed workflows, and
+  every run of a pull request closed without merging, are cancelled.
 - Only queued and in-progress runs qualify. The workflow skips forks, ambiguous
   branch history and superseded commits. When deletion clears the run's PR link,
   the workflow still requires exactly one PR spanning run creation, in the same
