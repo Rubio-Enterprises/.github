@@ -273,9 +273,10 @@ requires that job.
   `paths-ignore`, `branches`, `branches-ignore` or `types` passes with a notice:
   mac-dev-playbook's image.yml runs only for the files its images read. A disabled
   workflow, or an unfiltered trigger with no run, fails.
-- It gives up after 750 minutes and names the run still going; the job timeout is 760.
-  The slowest image.yml pull-request run seen took 738 minutes, queue included
-  (mac-dev-playbook, during the November 2026 backlog).
+- After 345 minutes the wait names the run still going. When it finishes,
+  re-run the Test Gate `image` job. Each checkout has five minutes, leaving
+  room for that message before the 359-minute job timeout and six-hour
+  runner limit.
 - Merge groups, default-branch calls and Release Check qualifications skip it: image.yml
   runs on pull requests only.
 

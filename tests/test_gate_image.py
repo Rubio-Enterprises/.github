@@ -427,9 +427,11 @@ def test_a_run_that_skipped_its_jobs_passes(tmp_path, conclusion):
 def test_a_run_still_going_at_the_deadline_fails_and_names_it(tmp_path):
     repository(tmp_path)
     with Api([[run(5, 'in_progress', None)]]) as api:
-        result = wait(tmp_path, api, minutes='0')
+        result = wait(tmp_path, api, minutes='750', fake_clock=True)
     assert result.returncode == 1
-    assert 'image.yml run #5 (https://github.com/o/r/actions/runs/1005) was still in_progress after 0 minutes' in result.stdout
+    assert len(api.requests) == 346
+    assert 'image.yml run #5 (https://github.com/o/r/actions/runs/1005) was still in_progress after 345 minutes' in result.stdout
+    assert 're-run this Test Gate image job' in result.stdout
 
 
 @pytest.mark.parametrize('reply', [[], None])
@@ -554,7 +556,8 @@ def test_the_image_job_waits_after_the_legs_with_read_only_actions_access():
     assert wait_step['env']['HEAD_SHA'] == '${{ github.event.pull_request.head.sha }}'
     assert wait_step['env']['PR_NUMBER'] == '${{ github.event.pull_request.number }}'
     # The job outlives the wait, so the script reports a run still going before the job is killed
-    assert 0 < job['timeout-minutes'] - wait_step['env']['IMAGE_WAIT_MINUTES'] <= 15
+    assert wait_step['env']['IMAGE_WAIT_MINUTES'] == 345
+    assert 345 + checkout['timeout-minutes'] + central['timeout-minutes'] < job['timeout-minutes'] < 360
     assert 'IMAGE_POLL_SECONDS' not in wait_step['env']
 
 

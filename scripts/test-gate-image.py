@@ -340,7 +340,8 @@ def main():
     number = pull_request_number(event)
     poll = float(os.environ.get('IMAGE_POLL_SECONDS', '60'))
     grace = float(os.environ.get('IMAGE_START_GRACE_SECONDS', '300'))
-    minutes = float(os.environ['IMAGE_WAIT_MINUTES'])
+    # Queued workflows still pass the old limit when fetching this script from main.
+    minutes = min(float(os.environ['IMAGE_WAIT_MINUTES']), 345)
     print(f'Waiting for the {workflow.name} pull_request run of {head}: polling every {poll:g} s for up to {minutes:g} minutes')
     started, run, shown, errors = time.monotonic(), None, None, 0
     unresolved = None
