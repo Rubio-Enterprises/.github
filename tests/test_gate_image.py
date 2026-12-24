@@ -167,7 +167,7 @@ def test_shared_head_uses_only_this_pr(tmp_path, own, other, code):
 
 @pytest.mark.parametrize(('bad', 'reason'), [
     ([], 'went missing'),
-    ([dict(run(7), pull_requests=[])], 'ambiguous pull request'),
+    ([dict(run(8), pull_requests=[]), run(7)], 'ambiguous pull request'),
     ({'total_count': 2, 'workflow_runs': [run(7)]}, 'incomplete run list'),
 ])
 @pytest.mark.parametrize('recovers', [True, False])
@@ -182,6 +182,19 @@ def test_grace_since_last_match_even_late_in_a_filtered_wait(tmp_path, bad, reas
     assert ('concluded success' if recovers else reason) in result.stdout
     assert len(api.requests) == (10 if recovers else 13)
     assert 'Nothing to wait for' not in result.stdout
+
+
+@pytest.mark.parametrize(('conclusion', 'code'), [('success', 0), ('failure', 1)])
+def test_run_keeps_its_pr_after_a_merge_clears_the_links(tmp_path, conclusion, code):
+    repository(tmp_path)
+    other = dict(run(8, conclusion='cancelled'), pull_requests=[{'number': 18}])
+    going, done = run(7, 'in_progress', None), run(7, conclusion=conclusion)
+    unlinked = [[dict(item, pull_requests=[]) for item in (other, own)] for own in (going, done)]
+    with Api([[other, going]] + [unlinked[0]] * 10 + [unlinked[1]]) as api:
+        result = wait(tmp_path, api, minutes='20', grace='300', fake_clock=True)
+    assert result.returncode == code, result.stdout
+    assert f'image.yml run #7 (https://github.com/o/r/actions/runs/1007) concluded {conclusion}' in result.stdout
+    assert len(api.requests) == 12
 
 
 def test_wait_for_link_before_deciding(tmp_path):

@@ -209,7 +209,7 @@ def pull_request_number():
     return int(number)
 
 
-def newest_run(page, head, number):
+def newest_run(page, head, number, linked):
     if page is None:  # Workflow not found (404).
         return None, None
     runs = page.get('workflow_runs')
@@ -220,11 +220,13 @@ def newest_run(page, head, number):
         if item.get('head_sha') != head:
             continue
         links = item.get('pull_requests')
-        if (not isinstance(links, list) or len(links) != 1 or not isinstance(links[0], dict)
-                or type(links[0].get('number')) is not int or links[0]['number'] < 1):
+        if (isinstance(links, list) and len(links) == 1 and isinstance(links[0], dict)
+                and type(links[0].get('number')) is int and links[0]['number'] > 0):
+            linked[item['id']] = links[0]['number']
+        elif links != [] or item['id'] not in linked:  # GitHub clears the links when the PR closes.
             return None, (f'ambiguous pull request for {describe(item)} at {head}. '
                           'GitHub must link the run to one PR; fork runs can lack that link')
-        if links[0]['number'] == number:
+        if linked[item['id']] == number:
             return item, None
         reason = f'image.yml runs for {head} are linked only to other pull requests, not PR #{number}'
     return None, reason
@@ -261,11 +263,12 @@ def main():
     started, run, shown, errors = time.monotonic(), None, None, 0
     unresolved = None
     last_match = 0
+    linked = {}
     while True:
         elapsed = time.monotonic() - started
         try:
             page = api.get(f'actions/workflows/{workflow.name}/runs', head_sha=head, event='pull_request', per_page=100)
-            run, reason = newest_run(page, head, number)
+            run, reason = newest_run(page, head, number, linked)
             if run is not None:
                 last_match = elapsed
                 unresolved = f'{describe(run)} went missing while waiting for PR #{number}'
