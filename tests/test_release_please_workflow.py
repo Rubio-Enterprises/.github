@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 import unittest
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 TEXT = (ROOT / ".github/workflows/release-please.yml").read_text()
 SMALL = "${{ fromJSON(vars.RUNNERS || '{}').small || fromJSON('[\"ubuntu-slim\"]') }}"
@@ -30,6 +32,122 @@ def lookup_script():
         )
         + "\n"
     )
+
+
+BRANCH = 'release-please--branches--main--components--example'
+
+
+def steps(name):
+    return json.loads(subprocess.check_output([
+        'yq', '-o=json', f'.jobs.{name}.steps', ROOT / '.github/workflows/release-please.yml'
+    ]))
+
+
+@pytest.fixture
+def run_step(tmp_path):
+    gh = tmp_path / 'gh'
+    gh.write_text('''#!/bin/bash
+set -eu
+echo "$*" >>calls
+case "$1 $2" in
+  'api --include')
+    [[ "$*" == *"repos/owner/repo/git/ref/heads/$BRANCH"* ]] || exit 2
+    [[ -n "$STATUS" ]] || exit 1
+    echo "HTTP/2.0 $STATUS Status"
+    echo
+    if [[ $STATUS != 200 ]]; then echo 'error 404 in body'; exit 1; fi
+    if [[ "$*" == *'--jq .object.sha' ]]; then echo "$SHA"; else echo '{}'; fi ;;
+  'pr view') echo "$STATE" ;;
+  'repo view') echo true ;;
+  'pr merge') exit 0 ;;
+  *) exit 2 ;;
+esac
+''')
+    gh.chmod(0o755)
+
+    def run(step, **env):
+        return subprocess.run(
+            ['bash', '-e', '-c', step['run']], cwd=tmp_path, capture_output=True, text=True,
+            env={**os.environ, 'PATH': f'{tmp_path}:{os.environ["PATH"]}',
+                 'GITHUB_REPOSITORY': 'owner/repo', 'GITHUB_OUTPUT': str(tmp_path / 'output'),
+                 'GH_TOKEN': 'test', 'BRANCH': BRANCH, 'SHA': 'a' * 40, **env},
+        )
+    return run
+
+
+@pytest.mark.parametrize('status', ['200', '404', '403', '429', '500', ''])
+def test_lock_probes_branch_before_checkout(tmp_path, run_step, status):
+    lock = steps('lock')
+    probe = next(s for s in lock if s.get('id') == 'head')
+    result = run_step(probe, STATUS=status)
+    output = tmp_path / 'output'
+    if status == '200':
+        assert result.returncode == 0, result.stderr
+        assert output.read_text() == 'sha=' + 'a' * 40 + '\n'
+    else:
+        assert not output.exists()
+        if status == '404':
+            assert result.returncode == 0, result.stderr
+            assert BRANCH in result.stdout and '::notice::' in result.stdout
+        else:
+            assert result.returncode != 0
+    assert lock[lock.index(probe) + 1]['with']['ref'] == '${{ steps.head.outputs.sha }}'
+    for step in lock[lock.index(probe) + 1:]:
+        assert step['if'].startswith("steps.head.outputs.sha != ''")
+
+
+@pytest.mark.parametrize('remote,status', [
+    ('present', '200'), ('deleted', '404'), ('deleted', '403'), ('reused', '200'),
+])
+def test_lock_push_requires_the_probed_head(tmp_path, run_step, remote, status):
+    def git(*args):
+        return subprocess.check_output(['git', *args], cwd=tmp_path, text=True).strip()
+
+    git('init', '-q')
+    git('config', 'user.name', 'Test')
+    git('config', 'user.email', 'test@example.org')
+    git('init', '-q', '--bare', 'remote.git')
+    git('remote', 'add', 'origin', 'remote.git')
+    (tmp_path / 'justfile').write_text('build-dev:\nexec *args:\n    {{args}}\n')
+    project = tmp_path / 'pyproject.toml'
+    project.write_text(
+        '[project]\nname="example"\nversion="1.0.0"\nrequires-python=">=3.12"\n'
+    )
+    subprocess.run(['uv', 'lock', '--offline'], cwd=tmp_path, check=True)
+    git('add', 'uv.lock', 'pyproject.toml', 'justfile')
+    git('commit', '-qm', 'base')
+    base = git('rev-parse', 'HEAD')
+    project.write_text(project.read_text().replace('1.0.0', '1.1.0'))
+    git('commit', '-qam', 'release')
+    sha = git('rev-parse', 'HEAD')
+    ref = f'refs/heads/{BRANCH}'
+    if remote != 'deleted':
+        # An ancestor would accept a plain fast-forward push from the old run.
+        git('push', '-q', 'origin', f'{base if remote == "reused" else sha}:{ref}')
+    git('checkout', '-q', '--detach', sha)
+    result = run_step(steps('lock')[-1], SHA=sha, STATUS=status, UV_OFFLINE='1')
+    assert git('log', '-1', '--format=%s') == 'chore: refresh uv lock', result.stderr
+    head = git('ls-remote', 'origin', ref)
+    if remote == 'present':
+        assert result.returncode == 0, result.stderr
+        assert head == f'{git("rev-parse", "HEAD")}\t{ref}'
+    elif remote == 'deleted':
+        assert head == ''
+        assert (result.returncode == 0) == (status == '404'), result.stderr
+    else:
+        assert result.returncode != 0
+        assert head == f'{base}\t{ref}'
+
+
+@pytest.mark.parametrize('state', ['OPEN', 'MERGED', 'CLOSED', ''])
+def test_arm_only_merges_an_open_pr(tmp_path, run_step, state):
+    result = run_step(steps('arm')[-1], PR='22', STATE=state)
+    assert (result.returncode == 0) == bool(state), result.stderr
+    calls = (tmp_path / 'calls').read_text()
+    if state == 'OPEN':
+        assert 'pr merge 22 -R owner/repo --squash --auto' in calls
+    else:
+        assert 'pr merge' not in calls
 
 
 class ReleaseWorkflowTests(unittest.TestCase):
@@ -205,7 +323,8 @@ else:
         self.assertNotIn("contents/uv.lock", calls)
 
     def test_contents_errors_fail_closed(self):
-        code, _, _, _ = self.lookup(
-            json.dumps({"number": 22, "headBranchName": "release"}), status="403"
+        code, _, calls, _ = self.lookup(
+            json.dumps({"number": 22, "headBranchName": BRANCH}), status="403 Forbidden\n\nerror 404 in body"
         )
+        self.assertIn("contents/uv.lock", calls)
         self.assertNotEqual(code, 0)

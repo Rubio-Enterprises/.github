@@ -66,7 +66,7 @@ jobs:
           printf 'number=%s\nbranch=%s\n' "$number" "$branch" >>"$GITHUB_OUTPUT"
           if response=$(gh api --include --method GET "repos/$GITHUB_REPOSITORY/contents/uv.lock" -f "ref=$branch"); then
             echo 'has-lock=true' >>"$GITHUB_OUTPUT"
-          elif [[ "$response" == HTTP/*' 404 '* ]]; then
+          elif [[ "$response" =~ ^HTTP/[0-9.]+[[:blank:]]404[[:space:]] ]]; then
             echo 'has-lock=false' >>"$GITHUB_OUTPUT"
           else
             echo '::error::Could not determine whether the release PR has a root uv.lock'
@@ -86,13 +86,30 @@ jobs:
           app-id: ${{ secrets.RELEASE_PLEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
           permission-contents: write
+      - id: head
+        name: Check release branch before checkout
+        env:
+          BRANCH: ${{ needs.release.outputs.branch }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          if response=$(gh api --include "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" --jq .object.sha); then
+            sha=${response##*$'\n'}
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
+            echo "sha=$sha" >>"$GITHUB_OUTPUT"
+          elif [[ "$response" =~ ^HTTP/[0-9.]+[[:blank:]]404[[:space:]] ]]; then
+            echo "::notice::Release branch $BRANCH is gone; skipping uv.lock refresh"
+          else
+            echo "::error::Could not check release branch $BRANCH"
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: steps.head.outputs.sha != ''
         with:
-          ref: refs/heads/${{ needs.release.outputs.branch }}
+          ref: ${{ steps.head.outputs.sha }}
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
       - name: Check out central Docker preparation action
-        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
+        if: steps.head.outputs.sha != '' && runner.environment == 'github-hosted' && runner.os == 'Linux'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: Rubio-Enterprises/.github
@@ -101,19 +118,23 @@ jobs:
           persist-credentials: false
           sparse-checkout: actions/prepare-hosted-docker
       - name: Prepare hosted Docker disk
-        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
+        if: steps.head.outputs.sha != '' && runner.environment == 'github-hosted' && runner.os == 'Linux'
         uses: ./.cache/central-test-gate/actions/prepare-hosted-docker # zizmor: ignore[untrusted-checkout,self-repository] central main or reviewed central candidate, not representative code
       - name: Remove central Docker preparation checkout
-        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
+        if: steps.head.outputs.sha != '' && runner.environment == 'github-hosted' && runner.os == 'Linux'
         run: rm -rf .cache/central-test-gate
       - uses: Rubio-Enterprises/.github/actions/setup-just@main
+        if: steps.head.outputs.sha != ''
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        if: steps.head.outputs.sha != ''
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - env:
+      - if: steps.head.outputs.sha != ''
+        env:
           BRANCH: ${{ needs.release.outputs.branch }}
+          SHA: ${{ steps.head.outputs.sha }}
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           just build-dev
@@ -121,9 +142,19 @@ jobs:
           git diff --quiet -- uv.lock && exit 0
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             commit -m 'chore: refresh uv lock' -- uv.lock
+          # The lease forbids recreating a deleted ref; only ever append to the checked head.
+          [[ $(git rev-parse HEAD^) == "$SHA" ]] || exit 1
+          ref="refs/heads/$BRANCH"
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
           GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')" \
-            git push origin "HEAD:$BRANCH"
+            git push --force-with-lease="$ref:$SHA" origin "HEAD:$ref" && exit 0
+          if response=$(gh api --include "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH"); then
+            exit 1
+          elif [[ "$response" =~ ^HTTP/[0-9.]+[[:blank:]]404[[:space:]] ]]; then
+            echo "::notice::Release branch $BRANCH disappeared during refresh; not recreating it"
+          else
+            exit 1
+          fi
 
   arm:
     environment: ci-release
@@ -145,6 +176,13 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           PR: ${{ needs.release.outputs.number }}
         run: |
+          state=$(gh pr view "$PR" -R "$GITHUB_REPOSITORY" --json state --jq .state)
+          case "$state" in
+            MERGED|CLOSED) echo "::notice::Release PR #$PR is $state; skipping auto-merge"; exit 0 ;;
+            OPEN) ;;
+            *) exit 1 ;;
+          esac
           method=--merge # shared-history forks allow merge commits only
-          if [ "$(gh repo view "$GITHUB_REPOSITORY" --json squashMergeAllowed --jq .squashMergeAllowed)" = true ]; then method=--squash; fi
+          squash=$(gh repo view "$GITHUB_REPOSITORY" --json squashMergeAllowed --jq .squashMergeAllowed)
+          if [ "$squash" = true ]; then method=--squash; fi
           gh pr merge "$PR" -R "$GITHUB_REPOSITORY" "$method" --auto

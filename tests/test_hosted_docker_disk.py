@@ -18,7 +18,7 @@ HOSTED_DOCKER_JOBS = [
     ('standards-cache.yml', 'warm', COMPOSE + HOSTED_LINUX, 'main'),
     ('workflow-validation.yml', 'validate', HOSTED_LINUX, '${{ github.sha }}'),
     ('e2e.yml', 'e2e', COMPOSE + HOSTED_LINUX, 'main'),
-    ('release-please.yml', 'lock', HOSTED_LINUX, 'main'),
+    ('release-please.yml', 'lock', "steps.head.outputs.sha != '' && " + HOSTED_LINUX, 'main'),
     ('app-image-pipeline.yml', 'build-arm64', HOSTED_LINUX, 'main'),
     ('app-image-pipeline.yml', 'smoke', HOSTED_LINUX, 'main'),
     ('app-image-pipeline.yml', 'test', HOSTED_LINUX, 'main'),
@@ -149,7 +149,7 @@ def test_release_lock_job_preserves_preparation_gates_and_order():
     assert lock['needs'] == 'release'
     assert lock['if'] == "needs.release.outputs.number != '' && needs.release.outputs.has-lock == 'true'"
     steps = lock['steps']
-    checkout = next(i for i, s in enumerate(steps) if s.get('with', {}).get('ref') == 'refs/heads/${{ needs.release.outputs.branch }}')
+    checkout = next(i for i, s in enumerate(steps) if s.get('with', {}).get('ref') == '${{ steps.head.outputs.sha }}')
     prepare = next(i for i, s in enumerate(steps) if s.get('name') == 'Check out central Docker preparation action')
     setup = next(i for i, s in enumerate(steps) if '/actions/setup-just@' in s.get('uses', ''))
     login = next(i for i, s in enumerate(steps) if s.get('uses', '').startswith('docker/login-action@'))
