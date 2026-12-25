@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tier 2 of the App Image pipeline: the candidate starts and, as a non-root user, does what its kind does. A server must report
-# healthy through the HEALTHCHECK its image declares; a command-line tool must run SMOKE_COMMAND and exit 0. The job has a
-# Docker daemon and no repository checkout: it runs the image and nothing else.
+# healthy through the HEALTHCHECK its image declares; a command-line tool must run SMOKE_COMMAND and exit 0. It runs the image and
+# nothing else. The repository's own test follows on the same runner and Docker daemon, so nothing of this container may stay.
 #
 # Environment:
 #   IMAGE            the candidate, ghcr.io/<owner>/<package>@sha256:<digest>
@@ -45,7 +45,7 @@ fi
 
 pull_candidate "$IMAGE"
 container="app-image-smoke-$$"
-cleanup() { docker rm --force "$container" > /dev/null 2>&1 || true; }
+cleanup() { docker rm --force --volumes "$container" > /dev/null 2>&1 || true; }
 trap cleanup EXIT
 
 if [[ -n "${SMOKE_COMMAND:-}" ]]; then
@@ -89,3 +89,5 @@ uids="$(docker top "$container" -eo pid,uid | awk 'NR > 1 {print $2}')"
 [[ -n "$uids" ]] || fail 'Could not list the container processes'
 if grep -qx 0 <<< "$uids"; then fail 'A process in the container runs as root'; fi
 echo 'No process in the container runs as root'
+
+docker rm --force --volumes "$container" > /dev/null || fail 'Could not remove the smoke container'

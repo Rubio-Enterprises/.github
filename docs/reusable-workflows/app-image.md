@@ -49,8 +49,8 @@ Outputs are `digest`, `image` (`image@digest`), `version` and `tags` (promote on
 ## Candidates
 
 A job that must run the image (Testcontainers, Compose, KVM) stays on a Docker route, which cannot reach
-the Build Service host. It pulls the candidate from GHCR by digest, which is what the pipeline's smoke and
-test jobs do.
+the Build Service host. It pulls the candidate from GHCR by digest, which is what the pipeline's
+`smoke-and-test` job does.
 
 A candidate is tagged `candidate-<run>-<attempt>-<12 hex digits of its digest>`. Unless `attestations` is
 false it carries the provenance and SBOM its promotion will publish, so it is an index whose two children
