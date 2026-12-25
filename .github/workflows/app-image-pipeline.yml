@@ -106,7 +106,8 @@ name: app image pipeline (reusable)
         type: boolean
         default: false
       test-timeout-minutes:
-        description: Timeout of the smoke and test jobs, queue time excluded
+        description: >-
+          Minutes for each of the two image tests, queue time excluded. They share one job, which stops at twice this value
         type: number
         default: 30
     outputs:
@@ -133,13 +134,16 @@ jobs:
       contents: read
     outputs:
       run: ${{ steps.changes.outputs.run }}
+      test-job-minutes: ${{ steps.inputs.outputs.test-job-minutes }}
     steps:
       - name: Check the inputs
+        id: inputs
         shell: bash
         env:
           ARCH: ${{ inputs.arch }}
           PUBLISH: ${{ inputs.publish }}
           TAGS: ${{ inputs.tags }}
+          TEST_TIMEOUT: ${{ inputs.test-timeout-minutes }}
         run: |
           set -euo pipefail
           if [[ "$ARCH" != amd64 && "$ARCH" != arm64 ]]; then
@@ -150,6 +154,12 @@ jobs:
             echo "::error::publish needs the tags input"
             exit 1
           fi
+          if [[ ! "$TEST_TIMEOUT" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::test-timeout-minutes must be a positive whole number"
+            exit 1
+          fi
+          # A workflow expression cannot multiply
+          echo "test-job-minutes=$((TEST_TIMEOUT * 2))" >> "$GITHUB_OUTPUT"
       - name: Check out the caller
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -329,19 +339,26 @@ jobs:
         shell: bash
         run: rm -rf "$RUNNER_TEMP/build-service" "$RUNNER_TEMP/app-image"
 
-  # T2: the candidate starts, and as a non-root user does what its kind does. The job has a Docker daemon and no repository
-  # code: it checks the caller out only when smoke-files names files to mount, and runs nothing from the checkout
-  smoke:
-    name: Smoke
+  # T2 and T3 on one runner, which starts once and downloads the image once. Smoke comes first, while the job holds no repository
+  # code: it checks the caller out only when smoke-files names files to mount, and runs nothing from the checkout. The
+  # repository's own test starts only after Smoke passed, so its code never runs beside a Smoke result that is still open or
+  # failed. The job holds only read access: it cannot publish, build on the Build Service or mint a certificate
+  smoke-and-test:
+    name: Smoke and test
     needs: [changes, build, build-arm64, structure-arm64]
-    if: ${{ !cancelled() && !failure() && needs.changes.outputs.run == 'true' }}
+    # A job that GitHub ends at its time limit is `cancelled` in needs, and neither failure() nor cancelled() is true for it
+    if: ${{ !cancelled() && !failure() && !contains(needs.*.result, 'cancelled') && needs.changes.outputs.run == 'true' }}
     permissions:
       contents: read
       packages: read
     runs-on: ${{ inputs.arch == 'arm64' && (fromJSON(vars.RUNNERS || '{}').arm || fromJSON('["ubuntu-24.04-arm"]')) || (fromJSON(vars.RUNNERS || '{}').docker || fromJSON('["ubuntu-latest"]')) }}
-    timeout-minutes: ${{ inputs.test-timeout-minutes }}
+    # Twice test-timeout-minutes, so that a pair which fitted two jobs fits this one. Each long step stops at the plain value
+    timeout-minutes: ${{ fromJSON(needs.changes.outputs.test-job-minutes) }}
+    outputs:
+      smoke: ${{ steps.smoke.outcome }}
+      test: ${{ steps.test.outcome }}
     steps:
-      - name: Check out the files the smoke test mounts
+      - name: "Smoke: check out the files it mounts"
         if: ${{ inputs.smoke-files != '' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -362,7 +379,10 @@ jobs:
       - name: Remove central Docker preparation checkout
         if: runner.environment == 'github-hosted' && runner.os == 'Linux'
         run: rm -rf .cache/central-test-gate
-      - name: Start the candidate
+      # It removes its container, volumes and registry login before it ends, or fails
+      - name: "Smoke: start the candidate"
+        id: smoke
+        timeout-minutes: ${{ inputs.test-timeout-minutes }}
         uses: Rubio-Enterprises/.github/actions/app-image@main
         env:
           IMAGE: ${{ needs.build.outputs.image || needs.build-arm64.outputs.image }}
@@ -373,40 +393,12 @@ jobs:
           REGISTRY_TOKEN: ${{ github.token }}
         with:
           operation: smoke
-
-  # T3: the repository's own functional test of the candidate. The repository's code runs here, so the job holds only read
-  # access: it cannot publish, build on the Build Service or mint a certificate
-  test:
-    name: Test
-    needs: [changes, build, build-arm64, structure-arm64]
-    if: ${{ !cancelled() && !failure() && needs.changes.outputs.run == 'true' }}
-    permissions:
-      contents: read
-      packages: read
-    runs-on: ${{ inputs.arch == 'arm64' && (fromJSON(vars.RUNNERS || '{}').arm || fromJSON('["ubuntu-24.04-arm"]')) || (fromJSON(vars.RUNNERS || '{}').docker || fromJSON('["ubuntu-latest"]')) }}
-    timeout-minutes: ${{ inputs.test-timeout-minutes }}
-    steps:
       - name: Check out the caller
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.ref }}
           submodules: ${{ inputs.submodules }}
           persist-credentials: false
-      - name: Check out central Docker preparation action
-        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          repository: Rubio-Enterprises/.github
-          ref: main
-          path: .cache/central-test-gate
-          persist-credentials: false
-          sparse-checkout: actions/prepare-hosted-docker
-      - name: Prepare hosted Docker disk
-        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
-        uses: ./.cache/central-test-gate/actions/prepare-hosted-docker # zizmor: ignore[untrusted-checkout,self-repository] central main or reviewed central candidate, not representative code
-      - name: Remove central Docker preparation checkout
-        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
-        run: rm -rf .cache/central-test-gate
       - name: Install just
         uses: Rubio-Enterprises/.github/actions/setup-just@main
       - name: Log in to GHCR
@@ -415,7 +407,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      # The pull comes first and leaves no registry credential behind for the repository's tasks
+      # Smoke left the image here, so this downloads nothing: it checks that the test gets the candidate's digest
       - name: Pull the candidate
         uses: Rubio-Enterprises/.github/actions/app-image@main
         env:
@@ -423,21 +415,40 @@ jobs:
           REGISTRY_TOKEN: ${{ github.token }}
         with:
           operation: pull
-      - name: Install repository dependencies
+      - name: "Test: install the repository's dependencies"
+        timeout-minutes: ${{ inputs.test-timeout-minutes }}
         run: just build-dev && just setup
-      - name: Run the repository's image test
+      - name: "Test: run the repository's image test"
+        id: test
+        timeout-minutes: ${{ inputs.test-timeout-minutes }}
         shell: bash
         env:
           IMAGE: ${{ needs.build.outputs.image || needs.build-arm64.outputs.image }}
         run: |
           test -x bin/test-image.sh || { echo '::error::App Images require bin/test-image.sh and a test-image recipe'; exit 1; }
           IMAGE_NAME="${IMAGE%@*}" just test-image
+      # The job is one check for two tests, so its annotation says which one failed
+      - name: Say which test failed
+        if: failure()
+        shell: bash
+        env:
+          SMOKE: ${{ steps.smoke.outcome }}
+        run: |
+          if [[ "$SMOKE" == success ]]; then
+            echo "::error title=Test failed::Smoke passed. The repository's image test, or its set-up, failed"
+          else
+            echo '::error title=Smoke failed::The candidate did not pass Smoke, so Test did not run'
+          fi
 
-  # Promotion: the tested digest gets its final tags. It runs only after every tier passed, and holds only the GHCR token
+  # Promotion: the tested digest gets its final tags. It runs only after every tier passed, and holds only the GHCR token. It asks
+  # for the success of both tests by name: a job that is not failed may still be cancelled, skipped or half done
   promote:
     name: Promote
-    needs: [changes, build, build-arm64, structure-arm64, smoke, test]
-    if: ${{ inputs.publish && !cancelled() && !failure() && needs.changes.outputs.run == 'true' }}
+    needs: [changes, build, build-arm64, structure-arm64, smoke-and-test]
+    if: >-
+      ${{ inputs.publish && !cancelled() && !failure() && needs.changes.outputs.run == 'true' &&
+      needs.smoke-and-test.result == 'success' && needs.smoke-and-test.outputs.smoke == 'success' &&
+      needs.smoke-and-test.outputs.test == 'success' }}
     permissions:
       contents: read
       packages: write

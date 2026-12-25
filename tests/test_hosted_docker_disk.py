@@ -20,8 +20,7 @@ HOSTED_DOCKER_JOBS = [
     ('e2e.yml', 'e2e', COMPOSE + HOSTED_LINUX, 'main'),
     ('release-please.yml', 'lock', "steps.head.outputs.sha != '' && " + HOSTED_LINUX, 'main'),
     ('app-image-pipeline.yml', 'build-arm64', HOSTED_LINUX, 'main'),
-    ('app-image-pipeline.yml', 'smoke', HOSTED_LINUX, 'main'),
-    ('app-image-pipeline.yml', 'test', HOSTED_LINUX, 'main'),
+    ('app-image-pipeline.yml', 'smoke-and-test', HOSTED_LINUX, 'main'),
     ('copilot-setup-steps.yml', 'copilot-setup-steps', HOSTED_LINUX, '${{ github.sha }}'),
 ]
 JOB_IDS = [f'{row[0]}:{row[1]}' for row in HOSTED_DOCKER_JOBS]
