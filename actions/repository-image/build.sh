@@ -41,11 +41,13 @@ for name in base runner; do
   contexts+=(--build-context "$upstream=docker-image://$STAGING/$name@$digest")
 done
 export DOCKER_CONFIG="$RUNNER_TEMP/build-service/docker-build"
+cache=()
+if [[ "${INLINE_CACHE:-false}" = true ]]; then cache=(--cache-to type=inline); fi
 metadata="$RUNNER_TEMP/build-service/ci-metadata.json"
 rm -f "$metadata"
 staged="$STAGING/ci:$STAGING_TAG"
 retry_unavailable docker buildx build --platform linux/amd64 --file "$workspace/$file" --target ci --pull \
-  "${contexts[@]}" \
+  "${contexts[@]}" "${cache[@]}" \
   --provenance=false --sbom=false --metadata-file "$metadata" \
   --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
   --label "org.opencontainers.image.revision=$GITHUB_SHA" \
