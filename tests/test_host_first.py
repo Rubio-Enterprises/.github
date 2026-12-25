@@ -155,6 +155,21 @@ fi
         for removed in ("--secret", "pins=", "expected=", "source.tar"):
             self.assertNotIn(removed, calls)
 
+    def test_layer_cache_metadata_is_embedded_only_when_the_caller_opts_in(self):
+        for value, embedded in ((None, False), ("false", False), ("true", True)):
+            with self.subTest(value=value):
+                (self.root / "calls").unlink(missing_ok=True)
+                result = self.run_script("build", **({} if value is None else {"INLINE_CACHE": value}))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                calls = (self.root / "calls").read_text()
+                self.assertEqual("--cache-to type=inline" in calls, embedded)
+                self.assertNotIn("--cache-from", calls)
+        workflow = json.loads(subprocess.check_output(
+            ["yq", "-o=json", str(ROOT / ".github/workflows/repository-image.yml")], text=True))
+        self.assertIs(workflow["on"]["workflow_call"]["inputs"]["inline-cache"]["default"], False)
+        build = next(step for step in workflow["jobs"]["build"]["steps"] if step["name"] == "Build CI image")
+        self.assertEqual(build["env"]["INLINE_CACHE"], "${{ inputs.inline-cache }}")
+
     def test_token_never_reaches_generated_build_config_even_during_build(self):
         config = self.root / "build-service/docker-build/config.json"
         before = config.read_bytes()

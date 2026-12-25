@@ -18,6 +18,10 @@ name: repository image (reusable)
         description: Untagged GHCR image in the caller repository's namespace (scratch name off default branch)
         type: string
         default: ""
+      inline-cache:
+        description: Embed BuildKit cache metadata, so that a dev image build can reuse this image's dev layers. On trial
+        type: boolean
+        default: false
 permissions: {}
 concurrency:
   group: repository-image-${{ github.repository }}-${{ github.ref }}
@@ -143,6 +147,7 @@ jobs:
           BUILD_FILE: ${{ inputs.file }}
           BUILD_TARGET: ${{ inputs.target }}
           BUILD_CONTEXT: ${{ inputs.context }}
+          INLINE_CACHE: ${{ inputs.inline-cache }}
           REGISTRY_TOKEN: ${{ github.token }}
         with:
           operation: build
