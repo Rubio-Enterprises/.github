@@ -56,7 +56,7 @@ A candidate is tagged `candidate-<run>-<attempt>-<12 hex digits of its digest>`.
 false it carries the provenance and SBOM its promotion will publish, so it is an index whose two children
 (the image, the attestations) are untagged versions of their own. The digest part keeps two candidates of
 one image in the same run from overwriting each other's tag, which would leave the first untagged and out
-of prune's reach. Each later candidate build deletes candidates older than 24 hours (`prune.sh`), touching
+of prune's reach. Each later candidate build deletes candidates older than 72 hours (`prune.sh`), touching
 only versions whose every tag looks like that, together with each one's untagged child versions (read from
 its index through `docker buildx imagetools inspect --raw`), and pages through all of the package's
 versions. A candidate that was promoted also carries final tags, so neither it nor its children are touched.

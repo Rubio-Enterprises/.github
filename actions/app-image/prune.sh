@@ -10,7 +10,7 @@
 # Environment:
 #   IMAGE      untagged GHCR image, ghcr.io/<owner>/<package>
 #   GH_TOKEN   the job's GITHUB_TOKEN with packages: write
-#   TTL_HOURS  age at which a candidate is stale (default 24: longer than any job that uses one)
+#   TTL_HOURS  age at which a candidate is stale (default 72: tests have waited over 33 hours for a runner)
 set -euo pipefail
 : "${IMAGE:?}" "${GH_TOKEN:?}" "${RUNNER_TEMP:?}" "${GITHUB_REPOSITORY_OWNER:?}"
 # shellcheck source=lib.sh
@@ -21,7 +21,7 @@ owner="${GITHUB_REPOSITORY_OWNER,,}"
 resolve_package "$IMAGE"
 package="$PACKAGE"
 encoded="${package//\//%2F}"
-ttl="${TTL_HOURS:-24}"
+ttl="${TTL_HOURS:-72}"
 [[ "$ttl" =~ ^[1-9][0-9]*$ ]] || fail 'TTL_HOURS must be a positive whole number'
 cutoff="$(($(date -u +%s) - ttl * 3600))"
 state="$(state_dir)"
