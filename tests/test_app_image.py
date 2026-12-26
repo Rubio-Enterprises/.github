@@ -1050,7 +1050,7 @@ cat "$RUNNER_TEMP/../index.json"
 
     def test_deletes_only_old_versions_whose_every_tag_is_a_candidate(self):
         self.pages_of([
-            self.version(1, ["candidate-10-1-abcdef012345"], 30), self.version(2, ["candidate-11-1-abcdef012345", "candidate-11-2-abcdef012345"], 50),
+            self.version(1, ["candidate-10-1-abcdef012345"], 80), self.version(2, ["candidate-11-1-abcdef012345", "candidate-11-2-abcdef012345"], 90),
             self.version(3, ["candidate-12-1-abcdef012345"], 2), self.version(4, ["candidate-9-1-abcdef012345", "1.2.3"], 99),
             self.version(5, ["latest"], 99), self.version(6, [], 99), self.version(7, ["candidate-x-1-abcdef012345"], 99),
             self.version(8, ["precandidate-1-1-abcdef012345"], 99),
@@ -1064,7 +1064,7 @@ cat "$RUNNER_TEMP/../index.json"
         self.assertIn("Pruned 2 stale candidate version(s)", result.stdout)
 
     def test_addresses_the_org_package_with_an_encoded_name_and_keeps_the_token_off_the_command_line(self):
-        self.pages_of([self.version(1, ["candidate-10-1-abcdef012345"], 30)])
+        self.pages_of([self.version(1, ["candidate-10-1-abcdef012345"], 80)])
         result = self.prune(IMAGE="ghcr.io/rubio-enterprises/example/pkg")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.calls("api-calls")[0],
@@ -1074,8 +1074,14 @@ cat "$RUNNER_TEMP/../index.json"
         self.assertNotIn(TOKEN, "\n".join(self.calls("api-argv")))
         self.assertIn(f"Bearer {TOKEN}", (self.temp / "curl-stdin").read_text())
 
+    def test_keeps_a_candidate_whose_tests_still_wait_for_a_runner(self):
+        # Jobs have waited more than 33 hours for a large runner
+        self.pages_of([self.version(1, ["candidate-10-1-abcdef012345"], 71), self.version(2, ["candidate-11-1-abcdef012345"], 73)])
+        self.assertEqual(self.prune().returncode, 0)
+        self.assertEqual(self.deleted(), ["2"])
+
     def test_the_time_to_live_is_configurable_and_validated(self):
-        self.pages_of([self.version(1, ["candidate-10-1-abcdef012345"], 2), self.version(2, ["candidate-11-1-abcdef012345"], 30)])
+        self.pages_of([self.version(1, ["candidate-10-1-abcdef012345"], 2), self.version(2, ["candidate-11-1-abcdef012345"], 80)])
         self.assertEqual(self.prune(TTL_HOURS="1").returncode, 0)
         self.assertEqual(self.deleted(), ["1", "2"])
         for bad in ("0", "-1", "1h", ""):
@@ -1091,7 +1097,7 @@ cat "$RUNNER_TEMP/../index.json"
         self.assertEqual(self.deleted(), ["900"])
 
     def test_failures_only_warn(self):
-        self.pages_of([self.version(1, ["candidate-10-1-abcdef012345"], 30)])
+        self.pages_of([self.version(1, ["candidate-10-1-abcdef012345"], 80)])
         listing = self.prune(LIST_STATUS="404")
         self.assertEqual(listing.returncode, 0)
         self.assertIn("::warning::Could not list", listing.stdout)
@@ -1105,8 +1111,8 @@ cat "$RUNNER_TEMP/../index.json"
     def test_a_stale_candidate_index_takes_its_untagged_children_with_it(self):
         index, image, attestation, other = (f"sha256:{n * 64}" for n in "1234")
         self.pages_of([
-            self.version(1, ["candidate-10-1-abcdef012345"], 30, index),
-            self.version(11, [], 30, image), self.version(12, [], 30, attestation), self.version(13, [], 30, other),
+            self.version(1, ["candidate-10-1-abcdef012345"], 80, index),
+            self.version(11, [], 80, image), self.version(12, [], 80, attestation), self.version(13, [], 80, other),
             # promoted: the candidate tag sits beside a real tag, so neither the version nor its children are touched
             self.version(2, ["candidate-9-1-abcdef012345", "1.2.3"], 99, "sha256:" + "5" * 64),
             self.version(21, [], 99, "sha256:" + "6" * 64),
@@ -1123,13 +1129,13 @@ cat "$RUNNER_TEMP/../index.json"
         self.assertIn(f"{self.temp}/app-image/docker-ghcr|", reads[0])
 
     def test_a_bare_candidate_has_no_children_and_an_unreadable_index_leaves_them(self):
-        self.pages_of([self.version(1, ["candidate-10-1-abcdef012345"], 30, "sha256:" + "1" * 64), self.version(11, [], 30, "sha256:" + "2" * 64)])
+        self.pages_of([self.version(1, ["candidate-10-1-abcdef012345"], 80, "sha256:" + "1" * 64), self.version(11, [], 80, "sha256:" + "2" * 64)])
         self.assertEqual(self.prune().returncode, 0)  # no index.json: the manifest read fails
         self.assertEqual(self.deleted(), ["1"])
 
     def test_the_children_stay_when_the_index_could_not_be_deleted(self):
         index, image = "sha256:" + "1" * 64, "sha256:" + "2" * 64
-        self.pages_of([self.version(1, ["candidate-10-1-abcdef012345"], 30, index), self.version(11, [], 30, image)])
+        self.pages_of([self.version(1, ["candidate-10-1-abcdef012345"], 80, index), self.version(11, [], 80, image)])
         (self.root / "index.json").write_text(json.dumps({"manifests": [{"digest": image}]}))
         result = self.prune(DELETE_STATUS="403")
         self.assertEqual(result.returncode, 0)
