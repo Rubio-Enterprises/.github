@@ -13,11 +13,17 @@
       "managerFilePatterns": ["/^actions/trivy/install\\.sh$/"],
       "matchStrings": ["image=(?<depName>ghcr\\.io/aquasecurity/trivy):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})"],
       "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^actions/build-service/cache-scope\\.sh$/"],
+      "matchStrings": ["DOCKERFILE_FRONTEND=(?<depName>docker/dockerfile):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})"],
+      "datasourceTemplate": "docker"
     }
   ],
   "packageRules": [
     {
-      "matchFileNames": ["actions/release-asset/pins.json", "actions/trivy/install.sh"],
+      "matchFileNames": ["actions/release-asset/pins.json", "actions/trivy/install.sh", "actions/build-service/cache-scope.sh"],
       "pinDigests": true
     }
   ]

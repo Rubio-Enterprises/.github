@@ -11,11 +11,14 @@
 #   BUILD_ARGS     optional lines of NAME=value
 #   BUILD_LABELS   optional lines of key=value
 #   ATTESTATIONS   true adds provenance=max and an SBOM to the candidate
+#   BUILD_REF      the ref the workflow checked out, if the caller named one
 set -euo pipefail
 : "${IMAGE:?}" "${RUNNER_TEMP:?}" "${GITHUB_WORKSPACE:?}" "${GITHUB_OUTPUT:?}" "${GITHUB_REPOSITORY_OWNER:?}"
 : "${GITHUB_RUN_ID:?}" "${GITHUB_RUN_ATTEMPT:?}" "${STAGING:?}" "${STAGING_TAG:?}" "${BUILDX_BUILDER:?}"
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=../build-service/cache-scope.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../build-service/cache-scope.sh"
 
 resolve_package "$IMAGE"
 package="$PACKAGE"
@@ -50,6 +53,9 @@ while IFS= read -r line; do
   line="${line%$'\r'}"
   if [[ -z "$line" || "$line" == '#'* ]]; then continue; fi
   [[ "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || fail 'build-args lines must be NAME=value'
+  for name in "${RESERVED_BUILD_ARGS[@]}"; do
+    [[ "${line%%=*}" != "$name" ]] || fail "build-args cannot set $name: the builder sets it"
+  done
   args+=(--build-arg "$line")
 done <<< "${BUILD_ARGS:-}"
 while IFS= read -r line; do
@@ -81,7 +87,8 @@ if [[ -n "${REGISTRY_TOKEN:-}" ]]; then
   trap cleanup_pull_auth EXIT
   printf '%s' "$REGISTRY_TOKEN" | crane auth login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
 fi
-retry_unavailable docker buildx build "${args[@]}" --metadata-file "$metadata" \
+cache_scope
+retry_unavailable docker buildx build "${args[@]}" "${CACHE_ARGS[@]}" --metadata-file "$metadata" \
   --output "type=image,name=$staging,push=true" "$context_path"
 
 digest="$(jq --exit-status --raw-output '."containerimage.digest"' "$metadata")"

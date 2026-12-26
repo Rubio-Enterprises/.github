@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../build-service/retry.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/../build-service/cache-scope.sh"
 : "${GITHUB_WORKSPACE:?}" "${STAGING:?}" "${STAGING_TAG:?}" "${RUNNER_TEMP:?}"
 file="${BUILD_FILE:-Dockerfile}"
 context="${BUILD_CONTEXT:-.}"
@@ -46,8 +47,9 @@ if [[ "${INLINE_CACHE:-false}" = true ]]; then cache=(--cache-to type=inline); f
 metadata="$RUNNER_TEMP/build-service/ci-metadata.json"
 rm -f "$metadata"
 staged="$STAGING/ci:$STAGING_TAG"
+cache_scope
 retry_unavailable docker buildx build --platform linux/amd64 --file "$workspace/$file" --target ci --pull \
-  "${contexts[@]}" "${cache[@]}" \
+  "${contexts[@]}" "${cache[@]}" "${CACHE_ARGS[@]}" \
   --provenance=false --sbom=false --metadata-file "$metadata" \
   --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
   --label "org.opencontainers.image.revision=$GITHUB_SHA" \
