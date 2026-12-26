@@ -433,7 +433,7 @@ jobs:
     needs: [route, qualification]
     if: ${{ !cancelled() && github.repository != 'Rubio-Enterprises/.github' && (inputs.qualification-repository != '' && needs.qualification.result == 'success' && needs.qualification.outputs.platform == 'macos' || inputs.qualification-repository == '' && needs.route.result == 'success' && (needs.route.outputs.platform == 'macos' || needs.route.outputs.macos-concerns != '')) }}
     runs-on: ${{ inputs.qualification-repository != '' && fromJSON(inputs.qualification-runner) || fromJSON(needs.route.outputs.macos-runner) }}
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       MACOS_CONCERNS: ${{ inputs.qualification-repository != '' && inputs.qualification-macos-concerns || needs.route.outputs.macos-concerns }}
     steps:

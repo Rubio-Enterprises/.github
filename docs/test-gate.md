@@ -13,7 +13,7 @@ This workflow calls `project-route.yml` with `route: test` and
 `inspect-image-inputs: true`. Other router callers default to no image-input
 inspection. The router reads `ci-platform`, `ci-size`, optional
 `ci-test-route`, `ci-test-macos` and `ci-test-macos-only`. The Linux job uses the returned labels unchanged,
-including ARM, with a 120-minute limit. The macOS job has a 60-minute limit and uses
+including ARM, with a 120-minute limit. The macOS job has the same limit and uses
 `macos-runner`. Public tests stay hosted. Route failures fail the aggregate rather
 than silently skipping the required result. See
 [project routing](reusable-workflows/project-route.md).
