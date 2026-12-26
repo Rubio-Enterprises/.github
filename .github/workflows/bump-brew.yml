@@ -24,12 +24,12 @@ name: bump-homebrew-git (reusable)
     secrets:
       TAP_PUSH_APP_ID:
         description: >-
-          rubio-tap-push App id (org secret; reaches this reusable via
-          `secrets: inherit`). Preferred: mints a per-run token scoped to the
-          tap, contents:write, expiring with the job.
+          rubio-tap-push App id. Mints a per-run token scoped to the tap,
+          contents:write, expiring with the job. The caller's `ci-release`
+          environment holds it, and the caller still passes it by name.
         required: false
       TAP_PUSH_APP_PRIVATE_KEY:
-        description: rubio-tap-push App private key (org secret)
+        description: rubio-tap-push App private key, held and passed the same way
         required: false
 permissions:
   contents: read
@@ -41,6 +41,7 @@ jobs:
     # passwordless sudo for the Ruby apt fallback. Public callers use hosted
     # ARM Ubuntu when the private org route is unavailable.
     runs-on: ${{ fromJSON(vars.RUNNERS || '{}').arm || fromJSON('["ubuntu-24.04-arm"]') }}
+    environment: ci-release
     timeout-minutes: 120
     env:
       TAP_APP_CONFIGURED: ${{ secrets.TAP_PUSH_APP_ID != '' && secrets.TAP_PUSH_APP_PRIVATE_KEY != '' }}
@@ -48,7 +49,7 @@ jobs:
       - name: Require a push credential
         if: env.TAP_APP_CONFIGURED != 'true'
         run: |
-          echo "::error::no tap push credential: pass the TAP_PUSH_APP_* org secrets via \`secrets: inherit\`" >&2
+          echo "::error::no tap push credential: store TAP_PUSH_APP_* in the caller's ci-release environment and pass both by name" >&2
           exit 1
       - name: Derive tap repo name
         id: tap-repo

@@ -41,7 +41,8 @@ The app-local caller owns:
 - rejection of tags and non-default branches;
 - per-application concurrency configured to queue rather than cancel;
 - minimal permissions;
-- immutable pinning of the reusable workflow;
+- a `ci-release` environment that accepts only the default branch and holds the six secrets;
+- a call to the reusable workflow at `main`;
 - explicit secret mapping rather than secret inheritance.
 
 Protected-main policy is the prior-CI evidence. The caller does not query and reinterpret individual check runs.
@@ -71,7 +72,7 @@ Every caller provides the same repository layout and command contract:
 - the pinned Ruby version is stored in root `.ruby-version`;
 - the Bundler definition and lockfile are stored at the repository root;
 - Fastlane is invoked from the repository root;
-- the release command is `bundle exec fastlane ios testflight_release`;
+- the release command is `just testflight`, which runs `bundle exec fastlane ios testflight_release`;
 - optional release notes are supplied through `TESTFLIGHT_CHANGELOG`;
 - source revision is supplied through the standard `GITHUB_SHA` environment variable in CI and resolved from Git locally;
 - the application lane writes detailed release information directly to `GITHUB_STEP_SUMMARY` when running in GitHub Actions;
@@ -99,7 +100,7 @@ The caller passes only the named secrets required by the application release ope
 | `MATCH_GIT_BASIC_AUTHORIZATION` | `MATCH_GIT_BASIC_AUTHORIZATION` | Signing-vault repository authentication |
 | `MATCH_PASSWORD` | `MATCH_PASSWORD` | Match encryption password |
 
-The architecture uses one shared team App Store Connect key across participating applications. Secrets remain repository-scoped and are mapped explicitly into the reusable workflow.
+The architecture uses one shared team App Store Connect key across participating applications. The job runs in the caller's `ci-release` environment, which holds the secrets. Create that environment with its branch rule before the first run: GitHub creates a missing one without any rule. The caller still maps each secret explicitly under the same name, or the job receives nothing.
 
 ## Release behavior
 
@@ -124,9 +125,7 @@ The workflow retains no release artifact after completion.
 
 ## Versioning and consumer updates
 
-The workflow is released through the `.github` repository’s existing release process. Consumers pin the workflow to an immutable commit SHA with the compatible major release recorded for Renovate. They do not call a floating tag directly.
-
-The organization Renovate preset must include a rule scoped to the hand-authored TestFlight callers and the `Rubio-Enterprises/.github` dependency. That rule disables automerge and isolates the update from general GitHub Actions groups, so shared write-capable logic changes only through a reviewed consumer commit.
+Consumers call the workflow at `main`, as they do every first-party `.github` workflow, and the organization Renovate preset leaves those references unpinned. A reviewed merge to `main` reaches every consumer at its next run.
 
 ## Non-goals
 

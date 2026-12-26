@@ -20,9 +20,17 @@ name: pages (reusable)
         type: string
         default: ''
     secrets:
+      PAGES_APP_CLIENT_ID:
+        description: Read-only source App client ID, held in the caller's `ci-pages` environment
+        required: false
+      PAGES_APP_PRIVATE_KEY:
+        description: Read-only source App private key, held in the caller's `ci-pages` environment
+        required: false
       app-client-id:
+        description: Former name of PAGES_APP_CLIENT_ID. An environment secret cannot have it
         required: false
       app-private-key:
+        description: Former name of PAGES_APP_PRIVATE_KEY. An environment secret cannot have it
         required: false
 
 permissions:
@@ -41,6 +49,9 @@ jobs:
   build:
     name: Build Pages site
     needs: route
+    # An empty name means no environment: only a build that uses the App needs one.
+    environment:
+      name: ${{ inputs.app-repositories != '' && 'ci-pages' || '' }}
     runs-on: ${{ fromJSON(needs.route.outputs.runner) }}
     timeout-minutes: 30
     permissions:
@@ -73,8 +84,8 @@ jobs:
         if: inputs.app-repositories != ''
         env:
           APP_REPOSITORIES: ${{ inputs.app-repositories }}
-          APP_CLIENT_ID_PRESENT: ${{ secrets.app-client-id != '' }}
-          APP_PRIVATE_KEY_PRESENT: ${{ secrets.app-private-key != '' }}
+          APP_CLIENT_ID_PRESENT: ${{ secrets.PAGES_APP_CLIENT_ID != '' || secrets.app-client-id != '' }}
+          APP_PRIVATE_KEY_PRESENT: ${{ secrets.PAGES_APP_PRIVATE_KEY != '' || secrets.app-private-key != '' }}
         shell: bash
         run: |
           if [[ ! "$APP_REPOSITORIES" =~ [a-zA-Z0-9_.-] ]] || [ "$APP_CLIENT_ID_PRESENT" != true ] || [ "$APP_PRIVATE_KEY_PRESENT" != true ]; then
@@ -143,8 +154,8 @@ jobs:
         if: inputs.app-repositories != ''
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          client-id: ${{ secrets.app-client-id }}
-          private-key: ${{ secrets.app-private-key }}
+          client-id: ${{ secrets.PAGES_APP_CLIENT_ID || secrets.app-client-id }}
+          private-key: ${{ secrets.PAGES_APP_PRIVATE_KEY || secrets.app-private-key }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ inputs.app-repositories }}
           permission-contents: read

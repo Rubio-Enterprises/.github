@@ -50,8 +50,9 @@ the lock with CodeWiki and never cancels an in-progress deployment.
 | `app-repositories` | string | Empty | Optional comma/newline-separated repository basenames under the caller's owner |
 | `cache-path` | string | Empty | Optional repository-relative directory to persist between builds |
 
-Optional secrets `app-client-id` and `app-private-key` are required together when
-`app-repositories` is set. There are no workflow outputs. With both optional inputs
+Optional secrets `PAGES_APP_CLIENT_ID` and `PAGES_APP_PRIVATE_KEY` are required
+together when `app-repositories` is set. The former names `app-client-id` and
+`app-private-key` still work, but only for values outside an environment. There are no workflow outputs. With both optional inputs
 empty, the build still receives only the automatic job token and no cache is
 restored or saved. Recipe names follow the shared Lifecycle dispatcher's
 `[a-z][a-z0-9-]*` contract. An empty name fails rather than publishing an old
@@ -74,9 +75,16 @@ A caller can opt into cross-repository reads without changing package access:
         source-two
       cache-path: .cache/site-reads
     secrets:
-      app-client-id: ${{ secrets.SOURCE_APP_CLIENT_ID }}
-      app-private-key: ${{ secrets.SOURCE_APP_PRIVATE_KEY }}
+      PAGES_APP_CLIENT_ID: ${{ secrets.PAGES_APP_CLIENT_ID }}
+      PAGES_APP_PRIVATE_KEY: ${{ secrets.PAGES_APP_PRIVATE_KEY }}
 ```
+
+With `app-repositories` set, the build job runs in the caller's `ci-pages`
+environment. Create that environment with its branch rule before the first run:
+GitHub creates a missing one without any rule. Store both secrets there under
+exactly these names, and still pass them as above, because an environment secret
+reaches a called job only under a name the caller passes. Without
+`app-repositories` the build job uses no environment.
 
 The existing GitHub App installation must allow the listed repositories. The
 workflow validates the nonempty repository list and both secrets, then mints a
