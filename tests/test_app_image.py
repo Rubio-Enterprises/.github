@@ -843,7 +843,7 @@ esac
                 result = self.smoke(STATES=states)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stdout)
-                self.assertTrue(any(c.startswith("rm --force app-image-smoke-") for c in self.docker_commands()))
+                self.assertTrue(any(c.startswith("rm --force --volumes app-image-smoke-") for c in self.docker_commands()))
 
     def test_a_server_that_stays_starting_times_out(self):
         self.stub("sleep", 'echo $((SECONDS + 100)) > /dev/null; exit 0\n')

@@ -11,9 +11,12 @@ that the retired Copier template rendered, so the behavior changes in one place.
 
 ## Interface
 
-`on: workflow_call`. No inputs. The caller passes `secrets: inherit` so the reusable can read the
-org secrets `RELEASE_PLEASE_APP_ID` and `RELEASE_PLEASE_APP_PRIVATE_KEY` (the
-`rubio-release-please` App).
+`on: workflow_call`. No inputs. The caller's main-only `ci-release` environment supplies
+`RELEASE_PLEASE_APP_ID` and `RELEASE_PLEASE_APP_PRIVATE_KEY`. Keep the starter's
+`secrets: inherit` after cutover: [GitHub requires the caller to pass the secrets](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow)
+even when only the environment holds them. Only a push to main can start the
+release. Lock refresh accepts only a protected `release-please--*` head in the
+calling repository.
 
 ```yaml
 release-please:
@@ -46,14 +49,22 @@ The repository owns `release-please-config.json` and `.release-please-manifest.j
    lock or a just-deleted release branch (skipping **lock** and letting **arm** act on the saved
    PR number), while other API failures fail the job.
 2. **lock** (`docker`, fallback `ubuntu-latest`) runs only for a release PR with root `uv.lock`.
-   Mints a `contents: write` App token and checks out the branch. On hosted Linux, temporarily
+   Mints a `contents: write` App token and looks up the branch after the
+   runner starts. On HTTP 404, reports that the branch is gone and skips
+   checkout and all remaining steps. Other lookup failures fail the job.
+   Checks out the returned commit by SHA. On hosted Linux, temporarily
    sparse-checks out central `actions/prepare-hosted-docker` at `main`, prepares disk, then removes
    that checkout before setup-just and registry login. Runs `just build-dev` and `just exec uv lock`,
    pushing a `chore: refresh uv lock` commit only when changed. The version bump otherwise leaves
-   the lock stale for the standards check.
+   the lock stale for the standards check. The push requires the branch to
+   still point to the checked commit. A deleted branch stays deleted, and
+   a different tip is never overwritten. Only a fresh 404 for the branch
+   turns a failed push into a notice.
 3. **arm** (`small`, fallback `ubuntu-slim`) waits for **lock** to succeed or be skipped, and
    requires a successful **release** job with a PR. Mints an App token with `contents: write` and
-   `pull-requests: write`, then arms auto-merge: squash where allowed, otherwise a merge commit
+   `pull-requests: write` and checks the saved PR number. A merged or closed
+   PR needs no action. For an open PR, arms auto-merge using squash where
+   allowed, otherwise a merge commit
    (shared-history forks allow merge commits only). Auto-merge waits for the required checks,
    `standards` and `test-gate`. Failed or cancelled lock refreshes never arm auto-merge.
 

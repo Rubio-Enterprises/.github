@@ -130,7 +130,10 @@ def test_nested_permissions_fit_both_starter_callers_without_inherited_secrets()
     for job in gate['jobs'].values():
         for step in job.get('steps', []):
             if 'secrets.' in json.dumps(step):
-                assert step['if'] == "inputs.qualification-repository != ''"
+                assert job is gate['jobs']['qualification']
+                assert "inputs.qualification-repository != ''" in job['if']
+                assert 'ci-reader-reviewed' in job['environment']['name']
+                assert not any(s.get('uses', '').startswith('./') for s in job['steps'])
                 assert step['uses'].startswith('actions/create-github-app-token@')
 
 

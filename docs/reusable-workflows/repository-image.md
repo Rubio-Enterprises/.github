@@ -12,6 +12,11 @@ is rejected at workflow load, not handled by the script's fail-open API fallback
 Inputs: `file` (default `Dockerfile`), `target` (must be `ci`), `context` (default `.`),
 `image-name` (default `ghcr.io/<owner>/<repo>/devcontainer-ci`). Off-default builds
 must use a scratch name inside the caller repository's package namespace.
+`inline-cache` (default `false`) adds `--cache-to type=inline`: BuildKit writes cache
+metadata into the image config, and the layers stay the same. A dev image build can then
+pass `--cache-from type=registry,ref=<image>:main` to download the dev layers it still
+matches instead of building them. The input is on trial: turn it on only in a repository
+that measures the result.
 The retired `config`, `base`, `base-ci` inputs are not accepted. No workflow outputs.
 
 Builds run on default-branch push, schedule or dispatch. Caller `standards.yml`

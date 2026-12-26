@@ -98,6 +98,12 @@ repository dependencies and project build directories are not relocated. Shape
 mode (`provision: false`) does not run provisioning or set these variables;
 repository macOS helpers continue to own its runtime homes.
 
+The execution jobs use `!cancelled()` so an ordinary cancellation or a newer
+pull-request run can stop them. A plain condition would imply `success()` and
+skip execution when either `route` or `qualification` is intentionally skipped.
+The small verdict keeps `always()` to evaluate results even after cancellation.
+Only pull requests automatically cancel earlier runs in the same group.
+
 The aggregate requires every expected leg to succeed and every unexpected leg to be
 skipped. Linux alone, Linux with a declared macOS leg, and macOS shape are distinct
 cases. The `image` job is expected on every pull request outside qualification and
@@ -242,16 +248,35 @@ requires that job.
   (or `qualification-central-ref`, for pre-merge proof).
 - No image.yml, or an `[app-image]` Opt-out: it succeeds at once. An image.yml with no
   `pull_request` trigger fails: add the trigger or opt out.
-- It reads the newest `pull_request` run of image.yml for the head every 60 seconds.
+- Every 60 seconds it looks for the newest `pull_request` run of image.yml
+  matching both the head SHA and the pull request number. A run linked to
+  another pull request cannot decide this one. GitHub clears the links when a pull
+  request closes and can redirect them to another PR on the same branch.
+  Remember each run's first confirmed match.
+- A late wait checks the branch, repository ID and head SHA from the PR event
+  against Actions history. Only same-repository PRs qualify. The invoking
+  Test Gate and image run must both have empty links or both point to the same
+  other PR at a different head. Exactly one image run must be within five
+  seconds of gate creation, with no second gate within ten seconds: a filtered
+  PR might otherwise claim another gate's image. Use original creation times,
+  not the start times of retries.
+- This assumes competing PRs also get a Test Gate. After close, if this PR
+  had no image run, another PR on that exact source within five seconds
+  targeting an ungated base could supply the only image run.
+- Allow five minutes for links to appear. If only other PRs match, the list is
+  incomplete or a run before the match is ambiguous, the wait fails even with
+  filters. Fork runs require a link. Rate-limited reads retry on the normal
+  polling interval up to the job's wait limit; they never prove absence.
   `success`, `neutral` and `skipped` pass, so a pull request whose every change matches
   the pipeline's `ignore-paths` passes. Any other conclusion fails and names the run.
 - When no run exists five minutes after the job starts, a trigger filtered by `paths`,
   `paths-ignore`, `branches`, `branches-ignore` or `types` passes with a notice:
   mac-dev-playbook's image.yml runs only for the files its images read. A disabled
   workflow, or an unfiltered trigger with no run, fails.
-- It gives up after 750 minutes and names the run still going; the job timeout is 760.
-  The slowest image.yml pull-request run seen took 738 minutes, queue included
-  (mac-dev-playbook, during the November 2026 backlog).
+- After 345 minutes the wait names the run still going. When it finishes,
+  re-run the Test Gate `image` job. Each checkout has five minutes, leaving
+  room for that message before the 359-minute job timeout and six-hour
+  runner limit.
 - Merge groups, default-branch calls and Release Check qualifications skip it: image.yml
   runs on pull requests only.
 
@@ -518,14 +543,22 @@ with:
   qualification-runner: '["linux-x64-large"]'
   qualification-central-ref: main
   candidate-base-artifact: candidate-base
-secrets: inherit
+secrets:
+  STANDARDS_READER_APP_ID: ${{ secrets.STANDARDS_READER_APP_ID }}
+  STANDARDS_READER_APP_PRIVATE_KEY: ${{ secrets.STANDARDS_READER_APP_PRIVATE_KEY }}
 ```
+
+[GitHub requires the caller to pass both names](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow)
+even when the secrets exist only in the environment. An empty literal
+does not select the environment value.
 
 The calling job grants `actions: read`, `contents: read` and `packages: read`; the
 `image` job is skipped in qualification but still needs the grant.
-Qualification is accepted only from `Rubio-Enterprises/standards`. A reader App
-token scoped to the representative performs checkout, then normal production
-policy/setup/Lifecycle steps run. Optional `qualification-ref` selects a ref.
+Qualification is accepted only from `Rubio-Enterprises/standards`. The
+qualification job uses the caller's `ci-reader` environment (owner-reviewed
+`ci-reader-reviewed` for Sprite requests). A reader App token scoped to the
+representative performs checkout. A one-day artifact carries the repository
+and its Git history, not the token, to the normal policy/setup/Lifecycle jobs. Optional `qualification-ref` selects a ref.
 `qualification-ci-image: true` selects direct script execution on an explicitly
 selected existing CI Image runner. Optional `qualification-platform` selects
 `linux` or `macos`. Its empty default infers macOS when `qualification-runner`

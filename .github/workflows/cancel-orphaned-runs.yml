@@ -1,0 +1,87 @@
+name: Cancel orphaned runs
+
+"on":
+  workflow_call:
+    inputs:
+      validation-workflows:
+        type: string
+        description: Comma-separated workflow filenames for validation only; these must publish nothing on pull requests
+        default: ""
+
+permissions: {}
+
+jobs:
+  cancel:
+    if: github.event_name == 'delete' && github.event.ref_type == 'branch'
+    runs-on: ${{ fromJSON(vars.RUNNERS || '{}').small || fromJSON('["ubuntu-slim"]') }}
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      pull-requests: read
+    steps:
+      - name: Cancel verified closed pull request runs
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          VALIDATION_WORKFLOWS: ${{ inputs.validation-workflows }}
+        with:
+          script: |
+            const {ref: branch, repository} = context.payload;
+            if (!branch || branch === repository.default_branch) return;
+            const repo = context.repo;
+            const root = `${process.env.GITHUB_API_URL}/repos/${repo.owner}/${repo.repo}/actions`;
+            const local = process.env.VALIDATION_WORKFLOWS.split(',').map(name => name.trim()).filter(Boolean);
+            for (const name of local) {
+              if (!/^[\w-][\w.-]*\.ya?ml$/.test(name) || name === 'cancel-orphaned-runs.yml') {
+                throw Error('Invalid validation workflow filename');
+              }
+            }
+            const statuses = ['queued', 'in_progress'];
+            const {actions, pulls} = github.rest;
+
+            function eligible(run) {
+              if (run.event !== 'pull_request' || !statuses.includes(run.status) ||
+                  run.repository.id !== repository.id || run.head_repository?.id !== repository.id ||
+                  run.head_branch !== branch || !/^[0-9a-f]{40}$/.test(run.head_sha)) return false;
+              if (run.workflow_url === `${root}/required_workflows/${run.workflow_id}`) {
+                return ['.github/workflows/standards.yml', '.github/workflows/test-gate.yml'].includes(run.path);
+              }
+              return run.workflow_url === `${root}/workflows/${run.workflow_id}` &&
+                     local.some(name => run.path === `.github/workflows/${name}`);
+            }
+
+            const candidates = new Map();
+            for (const status of statuses) {
+              const runs = await github.paginate(actions.listWorkflowRunsForRepo,
+                {...repo, branch, event: 'pull_request', status, per_page: 100});
+              for (const run of runs) if (eligible(run)) candidates.set(run.id, run);
+            }
+            if (!candidates.size) return;
+
+            // Deleting the ref can empty run.pull_requests. Require a unique PR
+            // spanning run creation, even when GitHub still supplies a link.
+            const history = await github.paginate(pulls.list,
+              {...repo, state: 'all', head: `${repo.owner}:${branch}`, per_page: 100});
+            function closed(pr, run) {
+              return pr.state === 'closed' && pr.head.repo?.id === repository.id &&
+                     pr.head.ref === branch && pr.head.sha === run.head_sha &&
+                     pr.created_at <= run.created_at && run.created_at <= pr.closed_at &&
+                     (run.pull_requests.length === 0 ||
+                      (run.pull_requests.length === 1 && run.pull_requests[0].number === pr.number));
+            }
+
+            for (const [run_id, run] of candidates) {
+              const matches = history.filter(pr => pr.created_at <= run.created_at &&
+                (!pr.closed_at || run.created_at <= pr.closed_at));
+              if (matches.length !== 1 || !closed(matches[0], run)) continue;
+              // Often the only test of what was merged. The Test Gate fails if its image.yml is cancelled.
+              if (matches[0].merged_at && /\/(standards|test-gate|image)\.yml$/.test(run.path)) continue;
+              const open = await github.paginate(pulls.list, {...repo, state: 'open', per_page: 100});
+              if (open.some(pr => pr.head.ref === branch || pr.base.ref === branch || pr.head.sha === run.head_sha)) continue;
+              const {data: pr} = await pulls.get({...repo, pull_number: matches[0].number});
+              const {data: current} = await actions.getWorkflowRun({...repo, run_id});
+              if (current.id !== run_id || current.run_attempt !== run.run_attempt ||
+                  current.workflow_id !== run.workflow_id || current.head_sha !== run.head_sha ||
+                  pr.number !== matches[0].number || !eligible(current) || !closed(pr, current)) continue;
+              await actions.cancelWorkflowRun({...repo, run_id});
+              core.info(`Requested cancellation of run ${run_id} for closed PR #${pr.number}`);
+            }

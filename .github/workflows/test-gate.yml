@@ -8,22 +8,22 @@ name: Test Gate
       qualification-repository:
         description: "Release Check only: representative basename in Rubio-Enterprises"
         type: string
-        default: ''
+        default: ""
       qualification-ref:
         type: string
-        default: ''
+        default: ""
       qualification-runner:
         description: "Release Check only: explicit runs-on JSON for the representative kind"
         type: string
-        default: ''
+        default: ""
       qualification-platform:
         description: "Release Check only: linux or macos; empty infers from qualification-runner"
         type: string
-        default: ''
+        default: ""
       qualification-macos-concerns:
         description: "Release Check only: declared concerns; empty preserves macOS shape mode"
         type: string
-        default: ''
+        default: ""
       qualification-ci-image:
         type: boolean
         default: false
@@ -34,7 +34,7 @@ name: Test Gate
       candidate-base-artifact:
         description: "Optional Release Check artifact containing base-candidate.tar.gz and source.tar.gz"
         type: string
-        default: ''
+        default: ""
     secrets:
       STANDARDS_READER_APP_ID:
         required: false
@@ -71,10 +71,15 @@ jobs:
       inspect-image-inputs: true
 
   qualification:
+    environment:
+      name: >-
+        ${{ (startsWith(github.head_ref, 'sprite/') || github.event.pull_request.user.login == 'rubio-sprite-agent[bot]')
+            && 'ci-reader-reviewed' || 'ci-reader' }}
+      url: ${{ github.event.pull_request.html_url && format('{0}/files', github.event.pull_request.html_url) || github.event.repository.html_url }}
     if: github.repository != 'Rubio-Enterprises/.github' && inputs.qualification-repository != ''
     runs-on: ${{ fromJSON(vars.RUNNERS || '{}').small || fromJSON('["ubuntu-slim"]') }}
     permissions: {}
-    timeout-minutes: 5
+    timeout-minutes: 15
     outputs:
       platform: ${{ steps.select.outputs.platform }}
     steps:
@@ -98,11 +103,33 @@ jobs:
             done
           fi
           echo "platform=$platform" >> "$GITHUB_OUTPUT"
+      - id: reader
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        with:
+          app-id: ${{ secrets.STANDARDS_READER_APP_ID }}
+          private-key: ${{ secrets.STANDARDS_READER_APP_PRIVATE_KEY }}
+          owner: Rubio-Enterprises
+          repositories: ${{ inputs.qualification-repository }}
+          permission-contents: read
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: Rubio-Enterprises/${{ inputs.qualification-repository }}
+          ref: ${{ inputs.qualification-ref }}
+          token: ${{ steps.reader.outputs.token }}
+          persist-credentials: false
+          fetch-depth: 0
+      - run: tar -cf "$RUNNER_TEMP/gate-source.tar" .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: gate-source-${{ inputs.qualification-repository }}
+          path: ${{ runner.temp }}/gate-source.tar
+          retention-days: 1
+          if-no-files-found: error
 
   test-gate-linux:
     name: test-gate-linux
     needs: [route, qualification]
-    if: ${{ always() && github.repository != 'Rubio-Enterprises/.github' && (inputs.qualification-repository != '' && needs.qualification.outputs.platform != 'macos' || inputs.qualification-repository == '' && needs.route.outputs.platform != 'macos') }}
+    if: ${{ !cancelled() && github.repository != 'Rubio-Enterprises/.github' && (inputs.qualification-repository != '' && needs.qualification.outputs.platform != 'macos' || inputs.qualification-repository == '' && needs.route.outputs.platform != 'macos') }}
     runs-on: >-
       ${{ inputs.qualification-repository != '' && fromJSON(inputs.qualification-runner)
           || needs.route.result == 'success' && fromJSON(needs.route.outputs.runner)
@@ -125,22 +152,18 @@ jobs:
             echo '::error::project runner routing did not succeed'
             exit 1
           fi
-      - id: reader
-        if: inputs.qualification-repository != ''
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
-        with:
-          app-id: ${{ secrets.STANDARDS_READER_APP_ID }}
-          private-key: ${{ secrets.STANDARDS_READER_APP_PRIVATE_KEY }}
-          owner: Rubio-Enterprises
-          repositories: ${{ inputs.qualification-repository }}
-          permission-contents: read
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: inputs.qualification-repository == ''
         with:
-          repository: ${{ inputs.qualification-repository != '' && format('Rubio-Enterprises/{0}', inputs.qualification-repository) || github.repository }}
-          ref: ${{ inputs.qualification-ref }}
-          token: ${{ steps.reader.outputs.token || github.token }}
           persist-credentials: false
           fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.qualification-repository != ''
+        with:
+          name: gate-source-${{ inputs.qualification-repository }}
+          path: ${{ runner.temp }}
+      - if: inputs.qualification-repository != ''
+        run: tar -xf "$RUNNER_TEMP/gate-source.tar"
       - name: Check out central Test Gate policy reader
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -408,7 +431,7 @@ jobs:
   test-gate-macos:
     name: test-gate-macos
     needs: [route, qualification]
-    if: ${{ always() && github.repository != 'Rubio-Enterprises/.github' && (inputs.qualification-repository != '' && needs.qualification.result == 'success' && needs.qualification.outputs.platform == 'macos' || inputs.qualification-repository == '' && needs.route.result == 'success' && (needs.route.outputs.platform == 'macos' || needs.route.outputs.macos-concerns != '')) }}
+    if: ${{ !cancelled() && github.repository != 'Rubio-Enterprises/.github' && (inputs.qualification-repository != '' && needs.qualification.result == 'success' && needs.qualification.outputs.platform == 'macos' || inputs.qualification-repository == '' && needs.route.result == 'success' && (needs.route.outputs.platform == 'macos' || needs.route.outputs.macos-concerns != '')) }}
     runs-on: ${{ inputs.qualification-repository != '' && fromJSON(inputs.qualification-runner) || fromJSON(needs.route.outputs.macos-runner) }}
     timeout-minutes: 60
     env:
@@ -426,22 +449,18 @@ jobs:
             echo '::error::project runner routing did not succeed'
             exit 1
           fi
-      - id: reader
-        if: inputs.qualification-repository != ''
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
-        with:
-          app-id: ${{ secrets.STANDARDS_READER_APP_ID }}
-          private-key: ${{ secrets.STANDARDS_READER_APP_PRIVATE_KEY }}
-          owner: Rubio-Enterprises
-          repositories: ${{ inputs.qualification-repository }}
-          permission-contents: read
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: inputs.qualification-repository == ''
         with:
-          repository: ${{ inputs.qualification-repository != '' && format('Rubio-Enterprises/{0}', inputs.qualification-repository) || github.repository }}
-          ref: ${{ inputs.qualification-ref }}
-          token: ${{ steps.reader.outputs.token || github.token }}
           persist-credentials: false
           fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.qualification-repository != ''
+        with:
+          name: gate-source-${{ inputs.qualification-repository }}
+          path: ${{ runner.temp }}
+      - if: inputs.qualification-repository != ''
+        run: tar -xf "$RUNNER_TEMP/gate-source.tar"
       - name: Check out central Test Gate policy reader
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -468,7 +487,7 @@ jobs:
         id: policy-python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.15.3'
+          python-version: "3.15.3"
           update-environment: false
       - name: Check Test Gate policy
         id: policy
@@ -713,12 +732,13 @@ jobs:
     needs: [test-gate-linux, test-gate-macos]
     if: ${{ !cancelled() && !failure() && github.repository != 'Rubio-Enterprises/.github' && inputs.qualification-repository == '' && github.event_name == 'pull_request' }}
     runs-on: ${{ fromJSON(vars.RUNNERS || '{}').small || fromJSON('["ubuntu-slim"]') }}
-    timeout-minutes: 760
+    timeout-minutes: 359
     permissions:
       actions: read
       contents: read
     steps:
       - name: Check out the image workflow and policy
+        timeout-minutes: 5
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -728,6 +748,7 @@ jobs:
             .github/standards.toml
           sparse-checkout-cone-mode: false
       - name: Check out central App Image wait
+        timeout-minutes: 5
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: Rubio-Enterprises/.github
@@ -739,9 +760,9 @@ jobs:
       - name: Wait for the App Image pipeline
         env:
           GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          # A little above the slowest image.yml pull_request run seen (738 minutes, queue included)
-          IMAGE_WAIT_MINUTES: 750
+          IMAGE_WAIT_MINUTES: 345
         run: python3 .cache/central-test-gate/scripts/test-gate-image.py
 
   test-gate:
