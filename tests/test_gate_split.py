@@ -321,7 +321,7 @@ def test_macos_installs_just_in_both_modes_before_setup():
 def test_split_structure_shared_policy_and_evidence_contract():
     jobs = WORKFLOW['jobs']
     assert jobs[MACOS]['name'] == MACOS
-    assert jobs[MACOS]['timeout-minutes'] == 60
+    assert jobs[MACOS]['timeout-minutes'] == 120
     assert jobs['test-gate']['timeout-minutes'] == 5
     assert jobs['test-gate']['name'] == 'test-gate'
     assert jobs['test-gate']['permissions'] == {}
