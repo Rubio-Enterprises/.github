@@ -15,7 +15,9 @@ must use a scratch name inside the caller repository's package namespace.
 `inline-cache` (default `false`) adds `--cache-to type=inline`: BuildKit writes cache
 metadata into the image config, and the layers stay the same. A dev image build can then
 pass `--cache-from type=registry,ref=<image>:main` to download the dev layers it still
-matches instead of building them. The input is on trial: turn it on only in a repository
+matches instead of building them. It matches a `RUN` layer only if it passes the CI image build's host name,
+`--build-arg BUILDKIT_SANDBOX_HOSTNAME=<scope>`; the build's log prints the scope, which never changes for the default
+branch of a repository. The input is on trial: turn it on only in a repository
 that measures the result.
 The retired `config`, `base`, `base-ci` inputs are not accepted. No workflow outputs.
 
@@ -77,7 +79,8 @@ the actual Dockerfile references with those immutable staging digests using
 named-image contexts. No Dockerfile rewrite is
 needed. The active `docker-build` config contains **staging auth only**: no GHCR
 authentication or publishing token reaches the BuildKit session (mac-dev-playbook
-ADR 0058). The daemon keeps its own layer cache. Its CI output goes to
+ADR 0058). The daemon keeps its own cache, and a build uses only the part that belongs to
+[its repository and class of run](app-image.md#the-build-cache). Its CI output goes to
 `$STAGING/ci:$STAGING_TAG`, and its immutable digest is checked against BuildKit
 metadata. Staging retains the connector's per-run repositories and expiry;
 `Unavailable` builds retry once with the same resolved inputs.

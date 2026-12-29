@@ -190,6 +190,7 @@ jobs:
           BUILD_ARGS: ${{ inputs.build-args }}
           BUILD_LABELS: ${{ steps.meta.outputs.labels }}
           ATTESTATIONS: ${{ inputs.attestations }}
+          BUILD_REF: ${{ inputs.ref }}
           REGISTRY_TOKEN: ${{ github.token }}
         with:
           operation: build

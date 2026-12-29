@@ -100,7 +100,9 @@ injected workflows report `test-gate`, `dependency-review` and their other job n
 
 CI images build the caller's root Dockerfile `ci` target. The central
 `repository-image` action handles build, secret scan and publication;
-`build-service` owns the shared mTLS transport and client tool installer.
+`build-service` owns the shared mTLS transport, the client tool installer and the
+[build cache scope](docs/reusable-workflows/app-image.md#the-build-cache), which every
+`docker buildx build` on the Build Service passes.
 
 There is intentionally **no `workflow-templates/`** (org "New workflow" picker starters).
 Repositories join the onboarded set with `npm init @rubio-enterprises/standards`, which copies

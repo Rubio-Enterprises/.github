@@ -34,7 +34,7 @@ attestations come from BuildKit instead.
 | `candidate` or `promote` | Exactly one. `candidate` builds the image and pushes it to GHCR under a temporary tag for a later job to pull by digest. `promote` gives a tested candidate its final tags: no build, no builder, no certificate |
 | `image-name` | Untagged GHCR image: `ghcr.io/<owner>/<repo>` (the default) or `ghcr.io/<owner>/<repo>/<name>`. An image belongs to the repository that builds it; any other name is refused |
 | `context`, `file`, `target` | Context directory, Dockerfile and stage, relative to the repository root. `file` defaults to `<context>/Dockerfile` |
-| `build-args`, `labels` | One `NAME=value` / `key=value` per line. `labels` are extra OCI labels merged by `docker/metadata-action` |
+| `build-args`, `labels` | One `NAME=value` / `key=value` per line. Three [cache arguments](#the-build-cache) are refused. `labels` are extra OCI labels merged by `docker/metadata-action` |
 | `tags`, `flavor` | `docker/metadata-action` rules. `promote` gives the image these tags; `latest` is always off |
 | `attestations` | Add provenance (`mode=max`) and an SBOM to the candidate (default true). The pipeline sets it on a publishing run |
 | `candidate-image` | Promote only: the tested candidate, the `image` output of the candidate build |
@@ -132,21 +132,44 @@ Repository files are data to the job that holds the credentials, never code.
 
 ### What a build can reach on the shared builder
 
-Every image build runs on one daemon, and the owner accepted these exposures under ADR 0057,
-because every repository and every pull request is the owner's, bounded by the daily staging wipe
-and the weekly rebuild of the builder:
+Every image build runs on one daemon. What a build leaves in its cache is kept apart by **scope**; the staging
+registry is shared.
+
+#### The build cache
+
+`actions/build-service/cache-scope.sh` gives every build the scope of its repository and its class of run:
+
+| Class | Runs |
+| --- | --- |
+| trusted | The event is `push`, `workflow_dispatch`, `schedule` or `release`, **and** the ref is the default branch or a tag |
+| untrusted | Everything else: pull requests, side branches (also started by hand), any other event, a default branch that cannot be read from the event, and a `ref` input other than the run's own full ref or commit |
+
+A build reuses the cache mounts and `RUN` layers of its own scope only. Two repositories never share a scope, and
+neither do the two classes of one repository. The job log names the scope. Both image builders use it, and it needs
+nothing from a Dockerfile:
+
+- **The Dockerfile frontend is the one pinned in that script.** A `# syntax=` line has no effect, so a feature
+  that only a `-labs` release has is not available. The daemon downloads the frontend from Docker Hub when its
+  cache does not hold it.
+- **Cache mounts** get the scope as their namespace, with or without an `id`. Leave `id=` out: it is not needed to keep
+  repositories apart. Set one only to share a mount between different targets of the same repository.
+- **`RUN` layers** are separated by the build's host name, which is the scope. BuildKit leaves the id of a mount out of a
+  step's cache key when the Dockerfile sets `id=` or `sharing=`, so a namespace alone does not separate the layers. A step
+  that writes its host name into the image writes the scope.
+- `BUILDKIT_SYNTAX`, `BUILDKIT_CACHE_MOUNT_NS` and `BUILDKIT_SANDBOX_HOSTNAME` are refused in `build-args`. An `ARG` or
+  `ENV` of that name in a Dockerfile changes nothing.
+
+A release therefore starts from the cache of earlier default-branch and tag builds, never from that of its pull request.
+The weekly rebuild of the builder clears every scope.
+
+#### The staging registry
 
 - **Not "pulls with no credentials".** The build's Docker config holds the shared staging registry
-  credential, and BuildKit hands it to a build that asks (`FROM`, a `# syntax=` frontend, a
-  `COPY --from`). A Dockerfile can therefore `FROM` another repository's staged image
+  credential, and BuildKit hands it to a build that asks (`FROM`, `COPY --from`). A Dockerfile can therefore
+  `FROM` another repository's staged image
   (`<staging>/rubio-enterprises/<repo>/run-<run>-<attempt>/<package>:run-…`) and read it. Staged images are disposable
   and the registry is emptied daily. Base images from public registries need no credential. The
   GHCR pull credential is forwarded only through the BuildKit registry-auth session; the client private key never reaches the daemon.
-- **Cache mounts are daemon-wide.** `RUN --mount=type=cache` shares a cache by `id`, and the
-  default id is the target path, so two repositories mounting `/root/.cache/uv` share one cache.
-  A repository can poison another's package cache, and the poison lands in the other repository's
-  published image. Give cache mounts a repository-prefixed `id` (`id=<repo>-uv`) to keep them
-  apart; the workflow does not enforce it. The weekly rebuild clears every cache.
 
 ## Validation boundary
 
@@ -162,6 +185,12 @@ Private CA exchange only:
   and passes with `--prefer-index=false`;
 - an attested index copied with the same digest, children present, no referrers tag, then promoted to
   two tags with the digest unchanged.
+
+`tests/test_build_cache_scope.py` checks the class of each kind of run and the arguments of both builders. Its
+`SharedDaemon` tests need a BuildKit, so `just test` skips them: `tests/build-cache/run.sh` starts a throwaway one
+with a registry and runs both real `build.sh` scripts against it (`ACTIONS_REF=<commit>` takes the scripts of another
+commit). Run it after a change to `cache-scope.sh`, to its pinned frontend or to the builder's BuildKit release. On
+2026-12-26 every case passed on BuildKit v0.35.1 and v0.35.2 (rootful, arm64 with emulated amd64 steps).
 
 The production builder, the Private CA exchange and GHCR's package
 deletion are qualification gates for the canary, not claims of the fixtures.
