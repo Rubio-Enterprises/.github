@@ -72,6 +72,9 @@ permissions:
 jobs:
   testflight:
     name: Internal TestFlight release
+    # The caller's protected environment holds the six secrets; the caller still passes
+    # each one by name, or this job receives nothing.
+    environment: ci-release
     runs-on: ${{ fromJSON(vars.RUNNERS || '{}').macos || fromJSON('["macos-26"]') }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     env:

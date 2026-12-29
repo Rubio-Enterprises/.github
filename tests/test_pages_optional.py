@@ -42,14 +42,15 @@ def test_only_build_receives_the_scoped_app_token_and_node_keeps_the_job_token()
     assert mint['if'] == step('Validate App credentials')['if'] == "inputs.app-repositories != ''"
     assert step('Validate App credentials')['env'] == {
         'APP_REPOSITORIES': '${{ inputs.app-repositories }}',
-        'APP_CLIENT_ID_PRESENT': "${{ secrets.app-client-id != '' }}",
-        'APP_PRIVATE_KEY_PRESENT': "${{ secrets.app-private-key != '' }}",
+        'APP_CLIENT_ID_PRESENT': "${{ secrets.PAGES_APP_CLIENT_ID != '' || secrets.app-client-id != '' }}",
+        'APP_PRIVATE_KEY_PRESENT': "${{ secrets.PAGES_APP_PRIVATE_KEY != '' || secrets.app-private-key != '' }}",
     }
     assert mint['id'] == 'app-token'
     # Renovate moves the digest; the token step must stay pinned to a full commit SHA
     assert re.fullmatch(r'actions/create-github-app-token@[0-9a-f]{40}', mint['uses'])
     assert mint['with'] == {
-        'client-id': '${{ secrets.app-client-id }}', 'private-key': '${{ secrets.app-private-key }}',
+        'client-id': '${{ secrets.PAGES_APP_CLIENT_ID || secrets.app-client-id }}',
+        'private-key': '${{ secrets.PAGES_APP_PRIVATE_KEY || secrets.app-private-key }}',
         'owner': '${{ github.repository_owner }}', 'repositories': '${{ inputs.app-repositories }}',
         'permission-contents': 'read',
     }

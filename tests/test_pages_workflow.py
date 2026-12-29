@@ -45,7 +45,9 @@ def test_interface_keeps_base_inputs_and_only_two_optional_capabilities():
     assert set(interface['inputs']) == {'recipe', 'path', 'app-repositories', 'cache-path'}
     assert interface['inputs']['app-repositories']['default'] == ''
     assert interface['inputs']['cache-path']['default'] == ''
-    assert interface['secrets'] == {'app-client-id': {'required': False}, 'app-private-key': {'required': False}}
+    assert set(interface['secrets']) == {'PAGES_APP_CLIENT_ID', 'PAGES_APP_PRIVATE_KEY',
+                                         'app-client-id', 'app-private-key'}
+    assert all(s['required'] is False for s in interface['secrets'].values())
     assert interface['inputs']['recipe']['type'] == 'string'
     assert interface['inputs']['recipe']['default'] == 'package'
     assert interface['inputs']['path']['type'] == 'string'
@@ -93,7 +95,7 @@ def test_permissions_and_failure_graph_keep_build_separate_from_deployment():
     assert 'if' not in DEPLOY
     assert len(DEPLOY['steps']) == 1
     assert all('checkout' not in s.get('uses', '') for s in DEPLOY['steps'])
-    assert 'environment' not in BUILD
+    assert BUILD['environment'] == {'name': "${{ inputs.app-repositories != '' && 'ci-pages' || '' }}"}
     assert not any('continue-on-error' in s for job in WORKFLOW['jobs'].values() for s in job.get('steps', []))
     for name in ('Require one Pages publisher', 'Read Pages settings', 'Set up dependencies',
                  'Build the site', 'Verify the site directory', 'Upload Pages artifact'):
