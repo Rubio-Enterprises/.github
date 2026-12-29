@@ -171,7 +171,7 @@ manifest. Promotion retags that index, so the published digest, attestations inc
 digest. Retagging adds tags to the same version: GHCR cannot remove a tag, so a promoted version keeps its
 `candidate-…` tag beside the final ones, which is harmless and tells you which run built it.
 
-Every candidate build deletes candidates older than 24 hours from the same package, together with each
+Every candidate build deletes candidates older than 72 hours from the same package, together with each
 stale index's untagged child versions. A version that also carries a final tag is never touched, nor are
 its children. Deleting needs the repository to hold the **Admin** role on the package (Manage Actions
 access); with Write, pushes work and deletes only warn.
